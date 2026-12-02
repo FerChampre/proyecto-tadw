@@ -1,6 +1,6 @@
 # 01 — Modelo de datos canónico
 
-**Estado:** decisiones D1 a D9 cerradas (ver §8).
+**Estado:** decisiones D1 a D10 cerradas (ver §8).
 
 El modelo canónico es **la forma que tienen los datos después de la curación**. Es el contrato del que dependen todos los demás:
 
@@ -17,7 +17,7 @@ Es independiente del lenguaje: cada servicio lo implementa con las herramientas 
 
 | Tema | Decisión |
 |---|---|
-| Escritura de `movies` | El sanitizador la escribe durante la curación. Después, **`catalog-api` es el único dueño**, por ejemplo para mantener las estadísticas de reseñas. |
+| Escritura de `movies` | El sanitizador la escribe durante la curación. Después queda **de solo lectura**: `catalog-api` la lee y ningún servicio la escribe (D10). |
 | Índice único `(user_id, movie_id)` | Lo crea **el sanitizador al terminar la curación**, después de resolver los votos duplicados. |
 | Email del usuario | Se guarda con la reseña y **nunca se expone en las lecturas**. El frontend no lo envía: **el backend lo completa** desde una lista fija de usuarios (D2, §3.3). |
 | Idioma de los identificadores | Campos, colecciones y valores enumerados en **inglés `snake_case`**, como ya vienen en el dataset (D7). Renombrar 80.000 documentos no aporta nada y mezclar idiomas es la inconsistencia que penaliza la rúbrica. La documentación queda en español. |
@@ -54,7 +54,7 @@ Notación de tipos: `string`, `int`, `double`, `date` (BSON Date, UTC), `array<T
 
 ### 3.1 Película — colección `movies`
 
-Dueño: el sanitizador durante la curación, después `catalog-api`.
+Dueño: el sanitizador. Después de la curación nadie la escribe: `catalog-api` solo la lee (D10).
 
 | Campo | Tipo | Nulo | Invariante después de la curación |
 |---|---|---|---|
@@ -77,10 +77,6 @@ Dueño: el sanitizador durante la curación, después `catalog-api`.
 | `imdb.id` | int | no | **Único** (índice único creado por el sanitizador al terminar). |
 | `imdb.rating` | double | sí | `0 ≤ x ≤ 10`, un decimal. |
 | `imdb.votes` | int | sí | `≥ 0`. |
-| `review_stats.count` | int | no¹ | Cantidad de reseñas de la película. |
-| `review_stats.avg_rating` | double | sí | Promedio de `rating` de sus reseñas. `null` si `count = 0`. |
-
-¹ `review_stats` es **de `catalog-api`** desde el principio. Lo calcula completo (de forma idempotente) cuando ve el estado `curation_finished` o `indexed`, y lo recalcula **por película** en cada reseña que persiste. Se recalcula y no se actualiza incrementalmente porque así un voto que reemplaza a otro, o un mensaje entregado dos veces, no rompe el promedio. Mientras dura `curation_started` el campo no existe y las lecturas lo devuelven como `null`. Que haya **un solo servicio** con la fórmula evita tenerla duplicada en el sanitizador.
 
 **Campos fuera del contrato:** `awards`, `tomatoes`, `metacritic`, `lastupdated` y `num_mflix_comments` se conservan en la base, pero **ningún servicio los expone ni depende de ellos** (decisión D8). `num_mflix_comments` en particular es un contador del dataset original y no tiene relación con nuestras reseñas.
 
@@ -102,7 +98,7 @@ Dueño: el sanitizador durante la curación, después `catalog-api` (por el cons
 | `user_name` | string | no | Es el mismo en todas las reseñas de un mismo `user_id`. |
 | `user_email` | string | no | Es el mismo en todas las reseñas de un mismo `user_id`. **Nunca se expone en lecturas.** En las reseñas nuevas lo completa el backend (D2). |
 | `rating` | int | no | `1..5`. |
-| `rating_source` | string | no | `user` \| `llm`. Indica si la nota la puso el usuario o la imputó el LLM (decisión D6). |
+| `rating_source` | string | sí | `llm`: la nota la imputó el LLM. `user`: la puso el usuario en una reseña nueva, emitida desde la aplicación. `null`: la nota viene del dataset y el LLM no la tocó; durante el cold start todas están así (decisión D6). |
 | `comment` | string | sí | `null` si el comentario original era basura y se quitó (decisión D3). |
 | `date` | date | sí | UTC. `null` si la fecha original no se puede recuperar (decisión D4). |
 
@@ -134,14 +130,14 @@ Dueño: `auditor`. Reemplaza al nombre `registros-auditoria`: con guiones, en mo
 
 | Campo | Tipo | Nulo | Descripción |
 |---|---|---|---|
-| `_id` | string | no | `record_id` que **genera el sanitizador** (UUID). El auditor inserta de forma idempotente: si el mensaje llega dos veces, no se duplica. |
+| `_id` | string | no | Identidad **del registro**, no de la película o reseña afectada (esa va en `document_id`). Es el `record_id` que **genera el sanitizador**: un UUID determinista ([04-mensajes.md](04-mensajes.md) §5.3), porque el registro no viene del dataset y no tiene `ObjectId`. En JSON se expone como `record_id` (§4). El auditor inserta de forma idempotente: si el mensaje llega dos veces, no se duplica. |
 | `category` | string | no | Qué estaba mal. Taxonomía cerrada (§3.4.1). |
 | `action` | string | no | Qué se hizo: `normalized` \| `deleted` \| `merged` \| `reassigned` \| `imputed`. |
 | `collection` | string | no | `movies` \| `reviews`. |
-| `document_id` | string | no | ID hex del documento afectado. |
+| `document_id` | string | no | ID de la película o reseña afectada (según `collection`), como string hex de 24 caracteres (§2.1). Es el mismo `id` que usan las APIs. |
 | `field` | string | sí | Campo afectado; `null` si la acción es sobre el documento entero. |
 | `before` | cualquiera | sí | Valor original, o el documento completo si se eliminó. |
-| `after` | cualquiera | sí | Valor nuevo, o `null` si se eliminó. En `merged`, el ID de la película que se conserva. |
+| `after` | cualquiera | sí | Valor nuevo, o `null` si se eliminó. En `merged`, el ID hex de la película que se conserva. |
 | `source` | string | no | `rule` \| `llm`. |
 | `justification` | string | sí | **Obligatoria si `source = llm`.** |
 | `occurred_at` | date | no | Momento del cambio en el sanitizador. |
@@ -178,29 +174,30 @@ En `/audit`, el frontend traduce estos códigos a etiquetas en español.
 
 Son las reglas mínimas que el modelo necesita; el documento de convenciones las amplía.
 
-- **Identidad:** `_id` se expone como **`id`** (string hex, §2.1). Las referencias mantienen su nombre (`movie_id`).
+- **Identidad:** `_id` se expone como **`id`** (string hex, §2.1). Las referencias mantienen su nombre (`movie_id`, `document_id`). Única excepción: el `_id` de los registros de auditoría es un UUID y se expone como `record_id` (§3.4).
 - **Fechas:** ISO-8601 en UTC con `Z`, por ejemplo `"2024-03-10T00:01:43Z"`.
 - **Nulos explícitos:** un campo del contrato sin valor se envía como `null`; no se omite.
-- **Nombres:** los mismos que en la base (`snake_case`, en inglés).
+- **Nombres:** los mismos que en la base (`snake_case`, en inglés). Los subdocumentos **no se aplanan**: `imdb.rating` significa `{"imdb": {"rating": 7.2}}`, igual que en la base.
 
 Vistas que usan las APIs (los endpoints se definen en el documento de API):
 
 | Vista | Campos |
 |---|---|
-| `MovieSummary` (listados) | `id`, `title`, `year`, `genres`, `poster`, `imdb.rating`, `review_stats` |
+| `MovieSummary` (listados) | `id`, `title`, `year`, `genres`, `poster`, `imdb.rating` |
 | `MovieDetail` (ficha) | Todos los de la §3.1, salvo los que quedan fuera del contrato. |
 | `PublicReview` | `id`, `movie_id`, `user_id`, `user_name`, `rating`, `rating_source`, `comment`, `date`. **Sin `user_email`.** |
 | `User` (selector) | `user_id`, `user_name` |
+| `AuditRecord` (`/audit`) | `record_id`, `category`, `action`, `collection`, `document_id`, `field`, `before`, `after`, `source`, `justification`, `occurred_at` |
 
 ---
 
-## 5. Lecturas durante la curación (estados `*` y `curation_started`)
+## 5. Lecturas durante la curación (estados `initializing` y `curation_started`)
 
 El enunciado exige poder navegar el catálogo mientras se curan los datos, así que `catalog-api` sirve datos sucios durante un rato. Para eso:
 
 - La **forma** del JSON es siempre la canónica. Lo que no se puede interpretar sale como `null`, nunca como error 500 (RF-CAT-01).
 - `catalog-api` normaliza al leer lo que es seguro normalizar (`"1994"` → `1994`, `"Action, Drama"` → `["Action", "Drama"]`, espacios en el título), aplicando **las mismas reglas de normalización** que el sanitizador. Como cada servicio elige su lenguaje, no hay código compartido: las reglas se definen una sola vez en el documento de reglas de curación, junto con un **archivo de casos de prueba comunes** (entrada → salida esperada) que los dos servicios corren como test. Esa lectura tolerante no persiste nada.
-- **Invariantes que no valen todavía:** puede haber películas duplicadas visibles, reseñas huérfanas, votos duplicados, `rating` en `null` y `review_stats` en `null`. El frontend tiene que tolerarlo.
+- **Invariantes que no valen todavía:** puede haber películas duplicadas visibles, reseñas huérfanas, votos duplicados y `rating` en `null`. El frontend tiene que tolerarlo.
 
 ---
 
@@ -251,9 +248,10 @@ Medido sobre `dataset/dataset/*.json.gz`: 19.842 películas y 61.488 reseñas. L
 | **D3** | Comentario basura con rating válido (1.397 casos). | **Se conserva la reseña con `comment = null`.** El voto es una señal válida; lo que se descarta es el texto. |
 | **D4** | Fechas irrecuperables (`"yesterday"`, `"circa 2023"`). | **`date = null`**, con el valor original guardado en la auditoría. |
 | **D5** | Reseñas anónimas (459). | **Se eliminan** (`anonymous_review`). |
-| **D6** | ¿Campo `rating_source` (`user` / `llm`)? | **Sí.** |
+| **D6** | ¿Campo `rating_source` (`user` / `llm`)? | **Sí**, y puede ser `null`: así quedan las notas que vienen del dataset sin pasar por el LLM (§3.2). |
 | **D7** | ¿Identificadores en inglés `snake_case`? | **Sí.** |
 | **D8** | Campos fuera del contrato (`tomatoes`, `awards`…). | **Se conservan en la base sin exponerlos.** |
 | **D9** | ¿La lista de usuarios del backend incluye el nombre? | **Sí: `user_id → {user_name, user_email}`**, generada desde el dataset. El backend completa los dos campos en las reseñas nuevas y sirve el selector desde esa lista, sin consultar a `catalog-api`. |
+| **D10** | ¿Se guarda en `movies` un resumen de las reseñas (cantidad y promedio)? | **No.** El enunciado no lo pide: los listados y la ficha muestran el rating de IMDb (`imdb.rating`) y la ficha lista las reseñas. Así `movies` queda de solo lectura después de la curación y `catalog-api` solo escribe en `reviews`. |
 
 Las decisiones que no cambian la forma de los datos, como qué hacer con `imdb.rating = 14.5`, si los ratings fuera de rango se imputan con el LLM o se reescalan, o el criterio para elegir la película canónica de un grupo duplicado, quedan para el documento de **reglas de curación**.

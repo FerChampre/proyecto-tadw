@@ -20,7 +20,7 @@ El enunciado define dos escenarios, los dos con el compose entero: el **cold sta
 
 | Estado | Significado |
 |---|---|
-| `*` | Stream vacío: nadie publicó todavía (primer arranque). |
+| `initializing` | Stream vacío: nadie publicó todavía (primer arranque). **No es un mensaje**: ningún servicio lo publica; es el valor del estado mientras el stream no tiene mensajes. |
 | `curation_started` | Curación en curso; los datos pueden estar sucios. |
 | `curation_finished` | Datos curados; el recomendador todavía no tiene modelo. |
 | `indexed` | Datos curados y modelo de recomendación listo. |
@@ -31,7 +31,8 @@ El enunciado define dos escenarios, los dos con el compose entero: el **cold sta
 
 ```mermaid
 stateDiagram-v2
-    [*] --> curation_started : T1
+    [*] --> initializing
+    initializing --> curation_started : T1
     curation_started --> curation_started : T1 (sanitizador reiniciado a mitad)
     curation_started --> curation_finished : T2
     curation_finished --> indexed : T3
@@ -40,7 +41,7 @@ stateDiagram-v2
 
 | # | De → A | Publica | Cuándo |
 |---|---|---|---|
-| T1 | `*`, `curation_started` o `curation_finished` → `curation_started` | sanitizador | Arranca y **no está la marca de curación** (§5). Desde `*` es el cold start. Desde `curation_started`, el sanitizador se cayó o se cortó el cold start a mitad. Desde `curation_finished`, el corte cayó justo entre publicar y guardar la marca (una ventana de milisegundos). |
+| T1 | `initializing`, `curation_started` o `curation_finished` → `curation_started` | sanitizador | Arranca y **no está la marca de curación** (§5). Desde `initializing` es el cold start. Desde `curation_started`, el sanitizador se cayó o se cortó el cold start a mitad. Desde `curation_finished`, el corte cayó justo entre publicar y guardar la marca (una ventana de milisegundos). |
 | T2 | `curation_started` → `curation_finished` | sanitizador | Terminó la curación. |
 | T3 | `curation_finished` → `indexed` | recomendador | Guardó el modelo en su volumen y lo tiene cargado en memoria. |
 
@@ -57,8 +58,8 @@ Una cola común no sirve, porque **consumir un mensaje lo borra**, y si hay vari
 | Aspecto | Definición |
 |---|---|
 | Declaración | En el archivo de definiciones de RabbitMQ (`load_definitions`), que el broker carga al arrancar. Existe antes de que se conecte cualquier servicio y no hay pasos manuales (RF-CIC-01). |
-| Estado inicial | El archivo de definiciones no puede precargar mensajes: `*` es el stream vacío. |
-| Cálculo del estado | Cada servicio lee desde `first` y sigue escuchando. **El estado es el último mensaje**, o `*` si no hay ninguno. |
+| Estado inicial | El archivo de definiciones no puede precargar mensajes: `initializing` es el stream vacío. |
+| Cálculo del estado | Cada servicio lee desde `first` y sigue escuchando. **El estado es el último mensaje**, o `initializing` si no hay ninguno. |
 | Persistencia | Volumen para `/var/lib/rabbitmq` **y `hostname: rabbitmq` fijo**. Sin el hostname fijo, cada contenedor nuevo arranca con el stream vacío y **hasta un warm start normal pierde el estado**. |
 | Publicación | Mensajes persistentes con *publisher confirms*. |
 | Consumo (AMQP 0.9.1) | `basic.qos` con prefetch > 0, ack manual y el argumento `x-stream-offset: first`. |
@@ -97,7 +98,7 @@ si no:
 ### Recomendador
 
 ```text
-si el estado es * o curation_started: esperar
+si el estado es initializing o curation_started: esperar
 si es curation_finished o indexed:
     si hay modelo en el volumen: cargarlo
     si no: pedir la exportación a catalog-api, entrenar y guardar en el volumen
@@ -108,8 +109,8 @@ si es curation_finished o indexed:
 
 | Estado | Acción |
 |---|---|
-| `*` o `curation_started` | Lectura tolerante (modelo canónico §5). Consumidor de reseñas detenido: los mensajes esperan en la cola. |
-| `curation_finished` o `indexed` | Recalcula `review_stats` y arranca el consumidor de reseñas. Así el sanitizador y `catalog-api` nunca escriben a la vez. |
+| `initializing` o `curation_started` | Lectura tolerante (modelo canónico §5). Consumidor de reseñas detenido: los mensajes esperan en la cola. |
+| `curation_finished` o `indexed` | Arranca el consumidor de reseñas. Así el sanitizador y `catalog-api` nunca escriben a la vez. |
 
 ### `backend`
 
@@ -130,7 +131,7 @@ Estas dos reglas son las que permiten que nadie tenga que retroceder ni revisar 
 
 ## 7. Qué habilita cada estado
 
-| Funcionalidad | `*` / `curation_started` | `curation_finished` | `indexed` |
+| Funcionalidad | `initializing` / `curation_started` | `curation_finished` | `indexed` |
 |---|---|---|---|
 | Catálogo, fichas, reseñas previas, estado y `/audit` | ✅ (lectura tolerante) | ✅ | ✅ |
 | Emitir voto y reseña | ❌ 503 | ✅ 202 | ✅ 202 |
@@ -138,7 +139,7 @@ Estas dos reglas son las que permiten que nadie tenga que retroceder ni revisar 
 
 El 503 lleva en el cuerpo el estado actual, para que el frontend muestre el mensaje adecuado.
 
-En `indexed`, si el recomendador todavía no responde (por ejemplo, mientras carga el modelo en un warm start), el backend muestra las recomendaciones como "cargando".
+La tabla depende **solo del estado**, no de si el recomendador ya está listo. En un warm start el estado es `indexed` desde el primer instante, pero el recomendador puede tardar unos segundos en cargar el modelo desde su volumen, y mientras tanto responde `503 not_ready`. El backend no reenvía ese error: responde `503 dependency_unavailable`, igual que si el recomendador no respondiera, y el frontend muestra las recomendaciones como "cargando" ([05-apis.md](05-apis.md) §1).
 
 ---
 
@@ -146,7 +147,7 @@ En `indexed`, si el recomendador todavía no responde (por ejemplo, mientras car
 
 | Escenario | Qué pasa |
 |---|---|
-| Cold start | `*` → T1 → T2 → T3 |
+| Cold start | `initializing` → T1 → T2 → T3 |
 | Warm start | El sanitizador ve la marca y no publica. El recomendador carga su modelo y no publica. El estado es `indexed` desde el primer instante. |
 | Un servicio se cae al arrancar y se reinicia | Relee el stream y reacciona al estado actual. |
 | Se corta el cold start durante la curación | Al volver a levantar, T1 otra vez, curación de nuevo (sin efectos dobles), T2, T3. |
@@ -158,7 +159,7 @@ En `indexed`, si el recomendador todavía no responde (por ejemplo, mientras car
 
 ## 9. Mensaje de estado
 
-Campo `state` (`curation_started` | `curation_finished` | `indexed`) más los campos comunes a todos los mensajes. Esquema completo en [04-mensajes.md](04-mensajes.md) §5.1.
+Campo `state` (`curation_started` | `curation_finished` | `indexed`; `initializing` nunca se publica) más los campos comunes a todos los mensajes. Esquema completo en [04-mensajes.md](04-mensajes.md) §5.1.
 
 ---
 

@@ -13,9 +13,9 @@ Define la topología de RabbitMQ, el formato de cada mensaje y las garantías de
 | Cola | `<servicio-consumidor>.<propósito>` | `catalog-api.review-ingest` |
 | Cola de mensajes muertos | `<cola>.dlq` | `catalog-api.review-ingest.dlq` |
 
-Correspondencia con los nombres del diagrama:
+Correspondencia con los nombres que usaba antes el diagrama:
 
-| Diagrama | Ahora |
+| Antes (diagrama) | Ahora |
 |---|---|
 | `reseña` | `review.submitted` |
 | `evento-reg-audit` | `curation.change_applied`. No es un evento de estado: es un hecho de la curación ("se aplicó este cambio") que el auditor consume de forma desacoplada. El sanitizador no sabe quién lo lee. |
@@ -27,13 +27,32 @@ Correspondencia con los nombres del diagrama:
 
 | Exchange (tipo) | Routing key | Cola (tipo) | Productor → consumidor |
 |---|---|---|---|
-| *(default)* | `system.state` | `system.state` (**stream**) | `sanitizer`, `recommender` → todos |
+| *(default)* | `system.state` | `system.state` (**stream**) | `sanitizer`, `recommender` → `backend`, `catalog-api`, `recommender` |
 | `reviews` (topic) | `review.submitted` | `catalog-api.review-ingest` (quorum) | `backend` → `catalog-api` |
 | `reviews` (topic) | `review.stored` | `recommender.review-updates` (quorum) | `catalog-api` → `recommender` (**opcional**, §5.4) |
 | `curation` (topic) | `curation.change_applied` | `auditor.curation-changes` (quorum) | `sanitizer` → `auditor` |
-| `dlx` (direct) | `<cola>` | `<cola>.dlq` (quorum) | Mensajes rechazados como inválidos. Cada cola declara `x-dead-letter-exchange: dlx` y `x-dead-letter-routing-key: <cola>`, para que cada una tenga su propia DLQ. |
+| `dlx` (direct) | `<cola>` | `<cola>.dlq` (quorum) | Recibe los mensajes muertos de las colas quorum de trabajo (§2.2). |
 
-Las colas quorum son durables, replican en disco y tienen un **límite de reentregas** (`x-delivery-limit`, fijado en 5): un mensaje que hace caer al consumidor una y otra vez termina en la DLQ en vez de trabar la cola.
+### 2.1 Tipos de cola
+
+| Tipo | Qué es | Para qué lo usamos |
+|---|---|---|
+| quorum | Cola durable que guarda los mensajes en disco. Cada mensaje lo recibe **un** consumidor y se borra cuando este hace el ack. | Trabajo que hay que procesar una sola vez: reseñas (`review.*`) y registros de auditoría. |
+| stream | Log al que solo se agregan mensajes al final. Leer **no borra**: cada lector lleva su propia posición y puede releer desde el principio. | El estado del sistema (`system.state`), que leen varios servicios y que releen al reiniciarse. |
+
+### 2.2 Mensajes muertos: DLX y DLQ
+
+Un mensaje **muerto** (*dead letter*) es uno que la cola no puede entregar con éxito: el consumidor lo rechazó sin reencolarlo (por ejemplo, porque el JSON es inválido, §4) o superó el límite de reentregas. Si no se configura nada, RabbitMQ lo descarta y se pierde.
+
+- **Dead-letter exchange (DLX):** el exchange al que RabbitMQ reenvía los mensajes muertos de una cola. Se configura en cada cola con el argumento `x-dead-letter-exchange`. El nuestro se llama `dlx`.
+- **`x-dead-letter-routing-key`:** la routing key con la que se reenvía el mensaje. Usamos el nombre de la cola de origen, para que `dlx` lo mande a la DLQ que le corresponde.
+- **Dead-letter queue (DLQ):** la cola donde terminan esos mensajes, `<cola>.dlq`. Ningún servicio la consume: sirve para revisar a mano qué falló, sin perder el mensaje y sin trabar la cola original.
+
+Recorrido de una reseña inválida: `catalog-api` la rechaza en `catalog-api.review-ingest` → RabbitMQ la reenvía al exchange `dlx` con la routing key `catalog-api.review-ingest` → queda en la cola `catalog-api.review-ingest.dlq`.
+
+Las colas quorum tienen además un **límite de reentregas** (`x-delivery-limit`, fijado en 5): un mensaje que hace caer al consumidor una y otra vez también termina en la DLQ en vez de trabar la cola.
+
+**Solo las colas quorum de trabajo** (`catalog-api.review-ingest`, `recommender.review-updates` y `auditor.curation-changes`) declaran `x-dead-letter-exchange: dlx` y `x-dead-letter-routing-key: <cola>`. Las DLQ no lo declaran, porque no tienen a dónde reenviar. El stream `system.state` tampoco: los streams **no admiten mensajes muertos**, porque leerlos no consume ni rechaza nada.
 
 ## 3. Formato común
 
@@ -60,12 +79,12 @@ Todos los mensajes son JSON (`content_type: application/json`), persistentes (`d
 
 ### 5.1 Estado del sistema — stream `system.state`
 
-Lo publican `sanitizer` y `recommender`; lo leen todos desde `first`. Semántica completa en [02-maquina-de-estados.md](02-maquina-de-estados.md).
+Lo publican `sanitizer` y `recommender`; lo leen `backend`, `catalog-api` y `recommender` desde `first`. El `sanitizer` no lo lee y el `auditor` no depende de él. Semántica completa en [02-maquina-de-estados.md](02-maquina-de-estados.md).
 
 | Campo | Tipo | Descripción |
 |---|---|---|
 | *(comunes)* | | `emitted_by`: `sanitizer` o `recommender`. |
-| `state` | string | `curation_started` \| `curation_finished` \| `indexed` |
+| `state` | string | `curation_started` \| `curation_finished` \| `indexed`. `initializing` nunca se publica: es el estado mientras el stream está vacío. |
 
 ```json
 { "message_id": "…", "schema_version": 1, "emitted_by": "sanitizer",
@@ -87,7 +106,7 @@ Lo publican `sanitizer` y `recommender`; lo leen todos desde `first`. Semántica
 | `comment` | string | Entre 1 y 2000 caracteres, sin contar espacios al inicio y al final. |
 | `submitted_at` | string (fecha) | Momento en que el backend aceptó la reseña. Pasa a ser `date` en `reviews`. |
 
-**Consumidor (`catalog-api`):** consume solo con el estado en `curation_finished` o `indexed`. Hace un *upsert* por `(user_id, movie_id)` **solo si `submitted_at` es más reciente** que el guardado, así que un duplicado o un mensaje que llega desordenado no pisa un voto más nuevo. Después recalcula `review_stats` de esa película y hace el ack. Si la película ya no existe, el mensaje va a la DLQ.
+**Consumidor (`catalog-api`):** consume solo con el estado en `curation_finished` o `indexed`. Hace un *upsert* por `(user_id, movie_id)` **solo si `submitted_at` es más reciente** que el guardado, así que un duplicado o un mensaje que llega desordenado no pisa un voto más nuevo. Después hace el ack. Si la película ya no existe, el mensaje va a la DLQ.
 
 ### 5.3 Cambio de curación — `curation.change_applied`
 
