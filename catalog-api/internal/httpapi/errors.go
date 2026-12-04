@@ -1,0 +1,47 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+const (
+	ErrCodeInvalidRequest        = "invalid_request"
+	ErrCodeNotFound              = "not_found"
+	ErrCodeNotReady              = "not_ready"
+	ErrCodeDependencyUnavailable = "dependency_unavailable"
+	ErrCodeInternal              = "internal_error"
+
+	retryAfterSeconds = "5"
+)
+
+type errorEnvelope struct {
+	Error errorBody `json:"error"`
+}
+
+type errorBody struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details"`
+}
+
+func writeJSON(writer http.ResponseWriter, status int, payload any) {
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(status)
+	encoder := json.NewEncoder(writer)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(payload)
+}
+
+func writeError(writer http.ResponseWriter, status int, code, message string, details any) {
+	if status == http.StatusServiceUnavailable {
+		writer.Header().Set("Retry-After", retryAfterSeconds)
+	}
+	writeJSON(writer, status, errorEnvelope{
+		Error: errorBody{
+			Code:    code,
+			Message: message,
+			Details: details,
+		},
+	})
+}
