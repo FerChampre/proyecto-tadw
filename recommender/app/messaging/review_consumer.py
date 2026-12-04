@@ -1,0 +1,135 @@
+"""Idempotent consumer for optional review.stored messages (recommender.review-updates)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from typing import Callable
+
+import aio_pika
+
+from app.data.validation import parse_timestamp
+from app.engine.hybrid import HybridRecommender
+
+logger = logging.getLogger(__name__)
+
+REVIEW_UPDATES_QUEUE = "recommender.review-updates"
+OBJECT_ID_RE = re.compile(r"^[0-9a-f]{24}$")
+
+
+def parse_review_stored_message(raw_body: bytes) -> tuple[str, str, int, float | None]:
+    """Parse and validate a review.stored payload; raises ValueError on permanent errors."""
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Malformed JSON: {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise ValueError("Payload must be a JSON object")
+
+    if payload.get("schema_version") != 1:
+        raise ValueError(f"Unsupported schema_version: {payload.get('schema_version')!r}")
+
+    movie_id = payload.get("movie_id")
+    if not isinstance(movie_id, str) or not OBJECT_ID_RE.match(movie_id.strip().lower()):
+        raise ValueError(f"Invalid movie_id: {movie_id!r}")
+    movie_id = movie_id.strip().lower()
+
+    user_id = payload.get("user_id")
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError(f"Invalid user_id: {user_id!r}")
+    user_id = user_id.strip()
+
+    rating = payload.get("rating")
+    if isinstance(rating, bool) or not isinstance(rating, int) or not (1 <= rating <= 5):
+        raise ValueError(f"Invalid rating: {rating!r}")
+
+    if "date" not in payload or payload["date"] is None:
+        raise ValueError("Missing required date field")
+    ts = parse_timestamp(payload["date"])
+    if ts is None:
+        raise ValueError(f"Invalid date format: {payload['date']!r}")
+
+    return user_id, movie_id, rating, ts
+
+
+class ReviewUpdatesConsumer:
+    """Consumes recommender.review-updates with manual ack and DLQ rejection on invalid payloads."""
+
+    def __init__(
+        self,
+        rabbitmq_uri: str,
+        engine_provider: Callable[[], HybridRecommender | None],
+        timeout_s: float = 10.0,
+        max_backoff_s: float = 30.0,
+    ) -> None:
+        self.rabbitmq_uri = rabbitmq_uri
+        self.engine_provider = engine_provider
+        self.timeout_s = timeout_s
+        self.max_backoff_s = max_backoff_s
+
+    async def consume_forever(self, stop_event: asyncio.Event) -> None:
+        """Consume review.stored messages until stop_event is set."""
+        backoff = 1.0
+        while not stop_event.is_set():
+            connection: aio_pika.abc.AbstractConnection | None = None
+            try:
+                connection = await aio_pika.connect_robust(
+                    self.rabbitmq_uri,
+                    timeout=self.timeout_s,
+                )
+                channel = await connection.channel()
+                await channel.set_qos(prefetch_count=20)
+                # Passive lookup: topology is declared solely by RabbitMQ definitions.
+                queue = await channel.get_queue(REVIEW_UPDATES_QUEUE, ensure=True)
+
+                logger.info("Consuming review updates", extra={"queue": REVIEW_UPDATES_QUEUE})
+                backoff = 1.0
+
+                async with queue.iterator(no_ack=False) as queue_iter:
+                    async for message in queue_iter:
+                        if stop_event.is_set():
+                            break
+                        engine = self.engine_provider()
+                        if engine is None:
+                            await message.nack(requeue=True)
+                            await asyncio.sleep(0.5)
+                            continue
+                        try:
+                            user_id, movie_id, rating, ts = parse_review_stored_message(message.body)
+                        except ValueError as exc:
+                            logger.warning(
+                                "Rejecting invalid review.stored message to DLQ",
+                                extra={"error": str(exc)},
+                            )
+                            await message.reject(requeue=False)
+                            continue
+
+                        updated = engine.apply_review(
+                            user_id=user_id,
+                            movie_id=movie_id,
+                            rating=rating,
+                            timestamp=ts,
+                        )
+                        await message.ack()
+                        logger.debug(
+                            "Processed review.stored message",
+                            extra={"user_id": user_id, "movie_id": movie_id, "applied": updated},
+                        )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Review consumer disconnected, retrying with backoff",
+                    extra={"queue": REVIEW_UPDATES_QUEUE, "backoff_s": backoff, "error": str(exc)},
+                )
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=backoff)
+                except asyncio.TimeoutError:
+                    pass
+                backoff = min(self.max_backoff_s, backoff * 2.0)
+            finally:
+                if connection is not None and not connection.is_closed:
+                    await connection.close()
