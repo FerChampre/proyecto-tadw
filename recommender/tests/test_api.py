@@ -1,0 +1,76 @@
+"""HTTP contract tests for recommender endpoints and error envelopes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.engine.hybrid import HybridRecommender
+from app.main import create_app
+from app.messaging.state_machine import RecommenderCoordinator
+from tests.test_engine import _sample_bundle
+
+
+def test_not_ready_returns_503_while_health_returns_200(tmp_path: Path) -> None:
+    cfg = Settings(model_dir=tmp_path)
+    coord = RecommenderCoordinator(settings=cfg)
+    coord.state = "curation_started"
+    app = create_app(settings=cfg, coordinator=coord, start_coordinator=False)
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+
+        resp_user = client.get("/v1/users/usr_0001/recommendations")
+        assert resp_user.status_code == 503
+        assert "Retry-After" in resp_user.headers
+        assert resp_user.json()["error"]["code"] == "not_ready"
+        assert resp_user.json()["error"]["details"]["state"] == "curation_started"
+
+        resp_sim = client.get(f"/v1/movies/{1:024x}/similar")
+        assert resp_sim.status_code == 503
+        assert resp_sim.json()["error"]["code"] == "not_ready"
+
+
+def test_ready_endpoints_and_validation_errors(tmp_path: Path) -> None:
+    cfg = Settings(model_dir=tmp_path, min_user_ratings=5, als_factors=4, als_iters=6)
+    coord = RecommenderCoordinator(settings=cfg)
+    coord.state = "indexed"
+    coord.engine = HybridRecommender.fit(_sample_bundle(), cfg)
+    app = create_app(settings=cfg, coordinator=coord, start_coordinator=False)
+    with TestClient(app) as client:
+        # Valid personalized recommendations
+        r1 = client.get("/v1/users/usr_0001/recommendations?limit=2")
+        assert r1.status_code == 200
+        body1 = r1.json()
+        assert body1["strategy"] == "personalized"
+        assert len(body1["items"]) == 2
+        assert set(body1["items"][0].keys()) == {"movie_id", "score"}
+
+        # Unknown user never 404s -> popular_fallback
+        r_unknown = client.get("/v1/users/usr_9999/recommendations?limit=3")
+        assert r_unknown.status_code == 200
+        assert r_unknown.json()["strategy"] == "popular_fallback"
+        assert len(r_unknown.json()["items"]) == 3
+
+        # Invalid limit -> 400 invalid_request (NOT 422)
+        r_bad_limit = client.get("/v1/users/usr_0001/recommendations?limit=51")
+        assert r_bad_limit.status_code == 400
+        assert r_bad_limit.json()["error"]["code"] == "invalid_request"
+
+        # Valid similar movies
+        r_sim = client.get(f"/v1/movies/{1:024x}/similar?limit=3")
+        assert r_sim.status_code == 200
+        assert len(r_sim.json()["items"]) == 3
+
+        # Invalid movie_id format -> 400 invalid_request
+        r_bad_id = client.get("/v1/movies/not-hex-id/similar")
+        assert r_bad_id.status_code == 400
+        assert r_bad_id.json()["error"]["code"] == "invalid_request"
+
+        # Valid hex format but missing movie -> 404 not_found
+        r_missing = client.get(f"/v1/movies/{99999:024x}/similar")
+        assert r_missing.status_code == 404
+        assert r_missing.json()["error"]["code"] == "not_found"
