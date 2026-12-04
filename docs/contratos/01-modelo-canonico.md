@@ -44,7 +44,7 @@ En Mongo, `_id` y `movie_id` son `ObjectId`: 12 bytes que contienen un timestamp
 
 ### 2.2 Usuarios
 
-`user_id` es un string con formato `usr_NNNN`. **Válidos: `usr_0001` a `usr_2000`** (2.000 usuarios, según el enunciado). El dataset trae además `usr_0000` y `""`, ambos como "Anonymous" y sin email. Esas reseñas **se eliminan** en la curación (D5).
+`user_id` es un string con formato `usr_NNNN`. **Válidos: `usr_0001` a `usr_2000`** (2.000 usuarios, según el enunciado). El dataset trae además `usr_0000` y `""`, ambos como "Anonymous" y sin email. Esas reseñas **se eliminan** en la curación, igual que las de cualquier otro `user_id` fuera de rango (D5).
 
 ---
 
@@ -78,6 +78,8 @@ Dueño: el sanitizador. Después de la curación nadie la escribe: `catalog-api`
 | `imdb.rating` | double | sí | `0 ≤ x ≤ 10`, un decimal. |
 | `imdb.votes` | int | sí | `≥ 0`. |
 
+**Campos ausentes:** la curación no agrega a la base los campos que el dataset no trae; "Vacío si falta" y los `null` de la tabla describen cómo se leen y cómo viajan en JSON (§4). La única excepción es `genres`, que se guarda como `[]` si falta ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §2.7).
+
 **Campos fuera del contrato:** `awards`, `tomatoes`, `metacritic`, `lastupdated` y `num_mflix_comments` se conservan en la base, pero **ningún servicio los expone ni depende de ellos** (decisión D8). `num_mflix_comments` en particular es un contador del dataset original y no tiene relación con nuestras reseñas.
 
 #### 3.1.1 Catálogo cerrado de géneros (25)
@@ -96,11 +98,11 @@ Dueño: el sanitizador durante la curación, después `catalog-api` (por el cons
 | `movie_id` | objectId | no | **Existe en `movies`**: integridad referencial. |
 | `user_id` | string | no | `usr_0001` a `usr_2000`. |
 | `user_name` | string | no | Es el mismo en todas las reseñas de un mismo `user_id`. |
-| `user_email` | string | no | Es el mismo en todas las reseñas de un mismo `user_id`. **Nunca se expone en lecturas.** En las reseñas nuevas lo completa el backend (D2). |
+| `user_email` | string | no | Es el mismo en todas las reseñas de un mismo `user_id`. **Nunca se expone en las lecturas públicas** (`PublicReview`). Sí aparece en el `before` de las reseñas eliminadas en `/audit`, que es una vista de administración (§3.4). En las reseñas nuevas lo completa el backend (D2). |
 | `rating` | int | no | `1..5`. |
-| `rating_source` | string | sí | `llm`: la nota la imputó el LLM. `user`: la puso el usuario en una reseña nueva, emitida desde la aplicación. `null`: la nota viene del dataset y el LLM no la tocó; durante el cold start todas están así (decisión D6). |
+| `rating_source` | string | sí | `llm`: la nota la imputó el LLM. `user`: la puso el usuario en una reseña nueva, emitida desde la aplicación. `null`: la nota viene del dataset y el LLM no la tocó; durante el cold start todas están así (decisión D6). En la base esas reseñas no tienen el campo: la curación no lo agrega. |
 | `comment` | string | sí | `null` si el comentario original era basura y se quitó (decisión D3). |
-| `date` | date | sí | UTC. `null` si la fecha original no se puede recuperar (decisión D4). |
+| `date` | date | sí | UTC. `null` si la fecha original no se puede recuperar (decisión D4). Una fecha del dataset posterior al momento de la curación se reemplaza por ese momento (06 §3). |
 
 **Unicidad:** a lo sumo una reseña por `(user_id, movie_id)`. Lo garantiza un índice único creado por el sanitizador.
 
@@ -136,35 +138,36 @@ Dueño: `auditor`. Reemplaza al nombre `registros-auditoria`: con guiones, en mo
 | `collection` | string | no | `movies` \| `reviews`. |
 | `document_id` | string | no | ID de la película o reseña afectada (según `collection`), como string hex de 24 caracteres (§2.1). Es el mismo `id` que usan las APIs. |
 | `field` | string | sí | Campo afectado; `null` si la acción es sobre el documento entero. |
-| `before` | cualquiera | sí | Valor original, o el documento completo si se eliminó. |
-| `after` | cualquiera | sí | Valor nuevo, o `null` si se eliminó. En `merged`, el ID hex de la película que se conserva. |
-| `source` | string | no | `rule` \| `llm`. |
+| `before` | cualquiera | sí | Valor original (`null` si el campo no existía), o el documento completo si se eliminó, incluido `user_email` en las reseñas: `/audit` es una vista de administración. |
+| `after` | cualquiera | sí | Valor nuevo, o `null` si se eliminó. En el `merged` de una película eliminada, el ID hex de la película que se conserva. |
+| `source` | string | no | `rule` \| `llm`. Es `llm` solo si la nota la imputó el LLM; si el sanitizador elimina una reseña porque el LLM no pudo resolverla, es `rule`. |
 | `justification` | string | sí | **Obligatoria si `source = llm`.** |
 | `occurred_at` | date | no | Momento del cambio en el sanitizador. |
 
-Granularidad: **un registro por cada campo cambiado o documento eliminado**. Con las cifras del anexo A son unos pocos miles de registros, un volumen trivial. Las métricas macro de `/audit` son un `group by category, action` sobre esta colección, así que cuadran por construcción con el detalle (lo exige RF-AUD).
+Granularidad: **un registro por cada campo cambiado o documento eliminado**. Un cambio de tipo sin cambio de valor también cuenta (por ejemplo, `imdb.rating` de `7` a `7.0`). Única excepción: cuando el LLM imputa una nota, el registro de `rating` cubre también el cambio de `rating_source`, para que el conteo de imputaciones no se duplique. Son unos pocos miles de registros, un volumen trivial. Las métricas macro de `/audit` son un `group by category, action` sobre esta colección, así que cuadran por construcción con el detalle (lo exige RF-AUD).
 
 #### 3.4.1 Taxonomía de anomalías (`category`)
 
-Es un vocabulario compartido entre el sanitizador, que lo produce, y el auditor y `/audit`, que lo agrupan y muestran. Es una lista provisional: se cierra cuando se definan las reglas de curación.
+Es un vocabulario compartido entre el sanitizador, que lo produce, y el auditor y `/audit`, que lo agrupan y muestran. Es una lista cerrada, acordada con las reglas de curación ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3).
 
 | `category` | Colección | Acciones posibles |
 |---|---|---|
-| `duplicate_movie` | movies, reviews | `merged` (la película sobrante), `reassigned` (sus reseñas) |
+| `duplicate_movie` | movies, reviews | `merged`: la película sobrante (`field: null`) o un campo de la canónica completado desde una copia (`field`: el campo). `reassigned`: sus reseñas. |
+| `missing_title` | movies | `deleted`: el título no se puede recuperar y ninguna copia lo tiene. |
 | `invalid_year` | movies | `normalized` |
 | `invalid_runtime` | movies | `normalized` |
-| `malformed_genres` | movies | `normalized` |
-| `invalid_imdb_rating` | movies | `normalized` |
+| `malformed_genres` | movies | `normalized` (incluye `genres` ausente, que pasa a `[]`) |
+| `invalid_imdb_rating` | movies | `normalized` (incluye los enteros en rango, que pasan a `double`) |
 | `invalid_imdb_votes` | movies | `normalized` |
 | `title_whitespace` | movies | `normalized` |
 | `spam_comment` | reviews | `normalized`: el comentario pasa a `null` y se conserva la reseña (D3) |
-| `invalid_date` | reviews | `normalized` |
+| `invalid_date` | reviews | `normalized` (incluye las fechas futuras, que pasan al momento de la curación) |
 | `orphan_review` | reviews | `deleted` |
 | `duplicate_vote` | reviews | `deleted` |
-| `anonymous_review` | reviews | `deleted` (D5) |
+| `anonymous_review` | reviews | `deleted` (D5): `usr_0000`, `""` o cualquier `user_id` fuera de `usr_0001`–`usr_2000` |
 | `rating_wrong_type` | reviews | `normalized` (`"4"` → `4`) |
-| `rating_out_of_range` | reviews | `imputed` (LLM) o `deleted`, según cómo se resuelva en la curación |
-| `missing_rating` | reviews | `imputed` (LLM) |
+| `rating_out_of_range` | reviews | `imputed` (LLM) o `deleted` (el LLM no pudo resolverla) |
+| `missing_rating` | reviews | `imputed` (LLM) o `deleted` (el LLM no pudo resolverla) |
 
 En `/audit`, el frontend traduce estos códigos a etiquetas en español.
 
@@ -206,7 +209,7 @@ El enunciado exige poder navegar el catálogo mientras se curan los datos, así 
 Todas las invariantes de la §3 son verificables. Al terminar, el sanitizador:
 
 1. crea los índices únicos `reviews (user_id, movie_id)` y `movies (imdb.id)`;
-2. aplica un validador `$jsonSchema` con `collMod` y `validationLevel: "strict"` sobre `movies` y `reviews`.
+2. aplica un validador `$jsonSchema` con `collMod` y `validationLevel: "strict"` sobre `movies` y `reviews` (esquema exacto en [06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3.1).
 
 A partir de ahí Mongo rechaza cualquier escritura que no cumpla el contrato, incluidas las de `catalog-api`. El validador es la **versión ejecutable** de este documento, y las mismas invariantes sirven como tests de aceptación del sanitizador (los criterios de RF-SAN).
 
@@ -216,9 +219,11 @@ A partir de ahí Mongo rechaza cualquier escritura que no cumpla el contrato, in
 
 Medido sobre `dataset/dataset/*.json.gz`: 19.842 películas y 61.488 reseñas. Las marcadas con ⚠ **no están en la lista del enunciado**.
 
+**Describe las anomalías, no los registros de auditoría que produce la curación.** Las filas cuentan con criterios distintos (por ejemplo, algunas incluyen valores que quedan en `null` sin cambiar), así que no sirven como conteo esperado para `/audit`. Los conteos esperados están en [sanitizer/spec.md](../../sanitizer/spec.md) §10.
+
 | Anomalía | Casos | Ejemplos y observaciones |
 |---|---:|---|
-| Películas duplicadas | 651 grupos (697 documentos de más) | Hay que agruparlas **por `imdb.id`, no por título + año**: hay **23 homónimos reales** (mismo título y año, distinta película) que se fusionarían por error. Un grupo tiene títulos distintos ("Cross of Iron" / "The Cross of Iron"). Las copias son casi idénticas (solo cambia `num_mflix_comments`). **4.734 reseñas** apuntan a películas de grupos duplicados. |
+| Películas duplicadas | 651 grupos (697 documentos de más) | Hay que agruparlas **por `imdb.id`, no por título + año**: hay **23 homónimos reales** (mismo título y año, distinta película) que se fusionarían por error. Un grupo tiene títulos distintos ("Cross of Iron" / "The Cross of Iron"). Las copias **no** son idénticas: después de normalizar, 559 de 651 grupos tienen algún valor distinto entre copias, sobre todo `imdb.votes` (555 grupos); la regla de consolidación está en 06 §3. **4.734 reseñas** apuntan a películas de grupos duplicados. |
 | `year` inválido | 434 | `"2010è"`, `"circa 2013"`, `"2008"`, `null` (113). ⚠ **Enteros negativos** (`-2004`). Los `null` se pueden recuperar de `released`. |
 | `runtime` inválido | 424 | `"1h 30m"`, `"100 min"`, `"95"`, negativos, `null` (91). |
 | `genres` mal formado | 421 | `"Comedy\|Drama"`, `"Drama / Romance"`, `"Comedy, Drama"`, `null`. ⚠ También hay **listas con valores con espacios** (`" Drama "`, `" Comedy "`; más de 400 valores). |
@@ -226,11 +231,11 @@ Medido sobre `dataset/dataset/*.json.gz`: 19.842 películas y 61.488 reseñas. L
 | ⚠ `imdb.votes` como string | 424 | `"1,234"` (con separador de miles), `""`. |
 | Título con espacios | 417 | `"   Jean de Florette"`, `"Midnight Express "`. |
 | `rating` de reseña `null` | 928 | **Todas tienen comentario largo**: son el caso de imputación con el LLM. |
-| ⚠ `rating` fuera de rango | 1.211 | `10`, `-1`, `999`, `100`, `0`, `6`. **Todas tienen comentario largo**, así que el LLM las puede resolver. Si se imputan, el LLM procesa 2.139 reseñas en total. |
+| ⚠ `rating` fuera de rango | 1.211 | `10`, `-1`, `999`, `100`, `0`, `6`. **Todas tienen comentario largo**, así que el LLM las puede resolver. Se imputan todas (06 §3): el LLM procesa hasta 2.139 reseñas. |
 | ⚠ `rating` como string | 873 | `"4"`, `"3"`… Todas numéricas. |
 | Comentario basura | 1.397 | `"..."`, `""`, `"???"`, `"1234"`, `"none"`, `"ok"`, `"idk"`, `"asdf"`, `"nice"`, `"good"`, `"movie"`, `"n/a"`, `"test"`, `"no comment"`, `"asdfghjkl"`. ⚠ **Todas tienen un rating válido** (decisión D3). |
 | Fecha como string o número | 910 | `"yesterday"` (197), `"circa 2023"` (184), `"dd/mm/yyyy"` (179; es día/mes, verificado), `"yyyy-mm-dd"` (173), ⚠ **epoch en milisegundos** como int (177). |
-| ⚠ Fechas futuras | 23 | Hasta `2027-04-11`. Hay que decidir si cuentan como anomalía. |
+| ⚠ Fechas futuras | 23 | Hasta `2027-04-11`. Se reemplazan por el momento en que corre la curación (06 §3). |
 | Reseñas huérfanas | 350 | `movie_id` inexistente. |
 | Votos duplicados | 458 pares | Todos de 2 reseñas. En 227 el comentario es idéntico; en 216 la nota es distinta. |
 | ⚠ Reseñas anónimas | 459 | `usr_0000` (231) y `user_id: ""` (228). Todas con nombre "Anonymous" y sin email. |
@@ -247,11 +252,11 @@ Medido sobre `dataset/dataset/*.json.gz`: 19.842 películas y 61.488 reseñas. L
 | **D2** | ¿Cómo llega el email a una reseña nueva sin exponerlo en las lecturas? | **El backend tiene una lista fija `user_id → user_email`** (generada desde el dataset) y lo completa antes de publicar. El frontend envía solo `user_id` (§3.2, §3.3). |
 | **D3** | Comentario basura con rating válido (1.397 casos). | **Se conserva la reseña con `comment = null`.** El voto es una señal válida; lo que se descarta es el texto. |
 | **D4** | Fechas irrecuperables (`"yesterday"`, `"circa 2023"`). | **`date = null`**, con el valor original guardado en la auditoría. |
-| **D5** | Reseñas anónimas (459). | **Se eliminan** (`anonymous_review`). |
+| **D5** | Reseñas anónimas (459). | **Se eliminan** (`anonymous_review`), igual que las de cualquier `user_id` fuera de `usr_0001`–`usr_2000` (0 en el dataset). |
 | **D6** | ¿Campo `rating_source` (`user` / `llm`)? | **Sí**, y puede ser `null`: así quedan las notas que vienen del dataset sin pasar por el LLM (§3.2). |
 | **D7** | ¿Identificadores en inglés `snake_case`? | **Sí.** |
 | **D8** | Campos fuera del contrato (`tomatoes`, `awards`…). | **Se conservan en la base sin exponerlos.** |
 | **D9** | ¿La lista de usuarios del backend incluye el nombre? | **Sí: `user_id → {user_name, user_email}`**, generada desde el dataset. El backend completa los dos campos en las reseñas nuevas y sirve el selector desde esa lista, sin consultar a `catalog-api`. |
 | **D10** | ¿Se guarda en `movies` un resumen de las reseñas (cantidad y promedio)? | **No.** El enunciado no lo pide: los listados y la ficha muestran el rating de IMDb (`imdb.rating`) y la ficha lista las reseñas. Así `movies` queda de solo lectura después de la curación y `catalog-api` solo escribe en `reviews`. |
 
-Las decisiones que no cambian la forma de los datos, como qué hacer con `imdb.rating = 14.5`, si los ratings fuera de rango se imputan con el LLM o se reescalan, o el criterio para elegir la película canónica de un grupo duplicado, quedan para el documento de **reglas de curación**.
+Las decisiones que no cambian la forma de los datos, como qué hacer con `imdb.rating = 14.5`, si los ratings fuera de rango se imputan con el LLM o se reescalan, o el criterio para elegir la película canónica de un grupo duplicado, están en el documento de **reglas de curación** ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3).

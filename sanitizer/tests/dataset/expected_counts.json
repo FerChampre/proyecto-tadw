@@ -1,0 +1,20 @@
+{
+  "anonymous_review/deleted": 459,
+  "duplicate_movie/merged": 705,
+  "duplicate_movie/reassigned": 2286,
+  "duplicate_vote/deleted": 472,
+  "invalid_date/normalized": 924,
+  "invalid_imdb_rating/normalized": 2215,
+  "invalid_imdb_votes/normalized": 407,
+  "invalid_runtime/normalized": 324,
+  "invalid_year/normalized": 499,
+  "malformed_genres/normalized": 648,
+  "missing_rating/deleted": 14,
+  "missing_rating/imputed": 909,
+  "orphan_review/deleted": 350,
+  "rating_out_of_range/deleted": 27,
+  "rating_out_of_range/imputed": 1179,
+  "rating_wrong_type/normalized": 871,
+  "spam_comment/normalized": 1561,
+  "title_whitespace/normalized": 396
+}

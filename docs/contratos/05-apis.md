@@ -114,7 +114,7 @@ Respuesta `200`: un resultado por cada `id`, en cualquier orden.
 ] }
 ```
 
-- **El adaptador valida la salida del modelo:** `rating` entero de 1 a 5 y `justification` en español, de hasta 300 caracteres. Si el modelo devuelve algo inválido para una reseña, esa reseña vuelve con `error: "invalid_output"` y el sanitizador decide si la reintenta.
+- **El adaptador valida la salida del modelo:** `rating` entero de 1 a 5 y `justification` en español, de hasta 300 caracteres. Si el modelo devuelve algo inválido para una reseña, esa reseña vuelve con `error: "invalid_output"`. El adaptador no decide nada sobre los datos: es el sanitizador el que, al leer ese resultado, elimina la reseña ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3).
 - Si el proveedor no responde dentro de `LLM_TIMEOUT_S`, el pedido completo responde `503 dependency_unavailable`.
 
 **Configuración:**

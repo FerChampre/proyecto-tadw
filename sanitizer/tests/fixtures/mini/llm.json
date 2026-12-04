@@ -1,0 +1,43 @@
+{
+ "6af300000000000000000019": {
+  "type": "rating",
+  "rating": 4,
+  "justification": "Justificación del llm-adapter falso para f5_1."
+ },
+ "6af30000000000000000001a": {
+  "type": "rating",
+  "rating": 2,
+  "justification": "Justificación del llm-adapter falso para f5_2."
+ },
+ "6af30000000000000000001b": {
+  "type": "invalid_output"
+ },
+ "6af30000000000000000001c": {
+  "type": "omitted"
+ },
+ "6af30000000000000000001d": {
+  "type": "item",
+  "fields": {
+   "rating": 7,
+   "justification": "Fuera de rango.",
+   "error": null
+  }
+ },
+ "6af30000000000000000001e": {
+  "type": "item",
+  "fields": {
+   "rating": 3,
+   "error": null
+  }
+ },
+ "6af300000000000000000021": {
+  "type": "rating",
+  "rating": 5,
+  "justification": "Justificación del llm-adapter falso para f5_str."
+ },
+ "6af300000000000000000025": {
+  "type": "rating",
+  "rating": 5,
+  "justification": "Justificación del llm-adapter falso para f6_c."
+ }
+}
