@@ -1,0 +1,137 @@
+package repository
+
+import (
+	"reflect"
+	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"dcic-flix26/catalog-api/internal/normalizer"
+)
+
+func TestBuildListMoviesFilter(t *testing.T) {
+	empty := BuildListMoviesFilter("", "")
+	if len(empty) != 0 {
+		t.Fatalf("expected empty filter, got %v", empty)
+	}
+
+	filter := BuildListMoviesFilter("a+b.(c)*", "Sci-Fi")
+	if filter["genres"] != "Sci-Fi" {
+		t.Fatalf("expected exact genre Sci-Fi, got %v", filter["genres"])
+	}
+	titleFilter, ok := filter["title"].(bson.M)
+	if !ok {
+		t.Fatalf("expected title regex bson.M, got %T", filter["title"])
+	}
+	if titleFilter["$regex"] != `a\+b\.\(c\)\*` {
+		t.Fatalf("expected escaped regex, got %v", titleFilter["$regex"])
+	}
+	if titleFilter["$options"] != "i" {
+		t.Fatalf("expected case-insensitive option, got %v", titleFilter["$options"])
+	}
+}
+
+func TestProjectionsAndSortContracts(t *testing.T) {
+	summaryProjection := docToMap(MovieSummaryProjection())
+	if summaryProjection["released"] != 1 {
+		t.Fatalf("MovieSummaryProjection must project released: 1 internally for year fallback")
+	}
+	if summaryProjection["imdb.rating"] != 1 {
+		t.Fatalf("MovieSummaryProjection must project imdb.rating")
+	}
+
+	exportMovieProjection := docToMap(ExportMovieProjection())
+	if exportMovieProjection["released"] != 1 {
+		t.Fatalf("ExportMovieProjection must project released: 1 internally for year fallback")
+	}
+
+	exportRatingProjection := docToMap(ExportRatingProjection())
+	if exportRatingProjection["_id"] != 0 || exportRatingProjection["user_id"] != 1 || exportRatingProjection["movie_id"] != 1 || exportRatingProjection["rating"] != 1 || exportRatingProjection["date"] != 1 {
+		t.Fatalf("unexpected ExportRatingProjection: %v", exportRatingProjection)
+	}
+	if _, exists := exportRatingProjection["user_email"]; exists {
+		t.Fatalf("ExportRatingProjection must not project user_email")
+	}
+
+	reviewProjection := docToMap(PublicReviewProjection())
+	if reviewProjection["user_email"] != 0 {
+		t.Fatalf("PublicReviewProjection must explicitly exclude user_email")
+	}
+
+	if !reflect.DeepEqual(MovieListSort(), bson.D{{Key: "title", Value: 1}, {Key: "_id", Value: 1}}) {
+		t.Fatalf("unexpected MovieListSort: %v", MovieListSort())
+	}
+	if !reflect.DeepEqual(ReviewSort(), bson.D{{Key: "date", Value: -1}, {Key: "_id", Value: -1}}) {
+		t.Fatalf("unexpected ReviewSort: %v", ReviewSort())
+	}
+}
+
+func TestOrderMoviesByIDs(t *testing.T) {
+	movieIDA, _ := bson.ObjectIDFromHex("573a13a4f29313caabd10527")
+	missingMovieID, _ := bson.ObjectIDFromHex("573a13a4f29313caabd99999")
+	movieIDB, _ := bson.ObjectIDFromHex("573a1397f29313caabce8475")
+
+	byID := map[string]normalizer.MovieSummary{
+		movieIDA.Hex(): {ID: movieIDA.Hex(), Title: "Movie A"},
+		movieIDB.Hex(): {ID: movieIDB.Hex(), Title: "Movie B"},
+	}
+
+	ordered := OrderMoviesByIDs([]bson.ObjectID{movieIDB, missingMovieID, movieIDA}, byID)
+	if len(ordered) != 2 || ordered[0].ID != movieIDB.Hex() || ordered[1].ID != movieIDA.Hex() {
+		t.Fatalf("unexpected order/filtering: %+v", ordered)
+	}
+}
+
+func TestBuildUpsertReviewPipeline(t *testing.T) {
+	movieID, _ := bson.ObjectIDFromHex("573a13a4f29313caabd10527")
+	submittedAt := time.Date(2026, 12, 1, 15, 30, 0, 0, time.UTC)
+
+	pipeline := BuildUpsertReviewPipeline(ReviewUpsertInput{
+		MovieID:     movieID,
+		UserID:      "usr_0042",
+		UserName:    "Alice",
+		UserEmail:   "alice@example.com",
+		Rating:      5,
+		Comment:     "Great film",
+		SubmittedAt: submittedAt,
+	})
+
+	if len(pipeline) != 1 {
+		t.Fatalf("expected single-stage pipeline, got %d stages", len(pipeline))
+	}
+	stage := pipeline[0]
+	if len(stage) != 1 || stage[0].Key != "$replaceWith" {
+		t.Fatalf("expected $replaceWith stage, got %#v", pipeline[0])
+	}
+
+	condWrapper := docToMap(stage[0].Value.(bson.D))
+	cond := docToMap(condWrapper["$cond"].(bson.D))
+	if cond["else"] != "$$ROOT" {
+		t.Fatalf("expected else branch $$ROOT, got %v", cond["else"])
+	}
+
+	thenDoc := docToMap(cond["then"].(bson.D))
+	if thenDoc["rating_source"] != "user" {
+		t.Fatalf("expected rating_source=user, got %v", thenDoc["rating_source"])
+	}
+	if thenDoc["user_email"] != "alice@example.com" {
+		t.Fatalf("expected user_email persisted in Mongo document")
+	}
+	if thenDoc["date"] != bson.NewDateTimeFromTime(submittedAt) {
+		t.Fatalf("expected UTC BSON DateTime, got %v", thenDoc["date"])
+	}
+
+	ifNullDoc := docToMap(thenDoc["_id"].(bson.D))
+	if args, ok := ifNullDoc["$ifNull"].(bson.A); !ok || len(args) != 2 || args[0] != "$_id" || args[1] != "$$REMOVE" {
+		t.Fatalf("expected $_id/$REMOVE fallback on _id, got %#v", thenDoc["_id"])
+	}
+}
+
+func docToMap(doc bson.D) map[string]any {
+	resultMap := make(map[string]any, len(doc))
+	for _, element := range doc {
+		resultMap[element.Key] = element.Value
+	}
+	return resultMap
+}
