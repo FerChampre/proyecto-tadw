@@ -6,7 +6,7 @@ Endpoints de cada servicio. Formatos de JSON, paginación (`Page<T>`) y errores 
 navegador ──▶ frontend ──/api/*──▶ backend ──▶ catalog-api
                                       ├──────▶ recommender
                                       └──────▶ auditor
-sanitizer ──▶ llm-adapter ──▶ LLM (proveedor configurable)
+sanitizer ──▶ llm-adapter ──▶ ollama (modelo local)
 recommender ──▶ catalog-api (exportación)
 ```
 
@@ -98,7 +98,7 @@ Responde en todos los estados. Durante la curación muestra lo procesado hasta e
 |---|---|
 | `POST /v1/rating-inference` | Infiere la calificación de reseñas a partir del texto. |
 
-Pedido: de 1 a 20 reseñas por llamada.
+Pedido: de 1 a `LLM_BATCH_SIZE` reseñas por llamada (por defecto 20; ver la configuración).
 
 ```json
 { "items": [ { "id": "6af3753e68313c9a2da138a5", "text": "A thoroughly engaging and well-crafted movie…" } ] }
@@ -114,17 +114,18 @@ Respuesta `200`: un resultado por cada `id`, en cualquier orden.
 ] }
 ```
 
-- **El adaptador valida la salida del modelo:** `rating` entero de 1 a 5 y `justification` en español, de hasta 300 caracteres. Si el modelo devuelve algo inválido para una reseña, esa reseña vuelve con `error: "invalid_output"` y el sanitizador decide si la reintenta.
+- **El adaptador valida la salida del modelo:** `rating` entero de 1 a 5 y `justification` no vacía. Le pide al modelo la justificación en español, pero no valida el idioma; si pasa de 300 caracteres, la recorta. Si el modelo devuelve algo inválido para una reseña, esa reseña vuelve con `error: "invalid_output"`. El adaptador no decide nada sobre los datos: es el sanitizador el que, al leer ese resultado, elimina la reseña ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3).
 - Si el proveedor no responde dentro de `LLM_TIMEOUT_S`, el pedido completo responde `503 dependency_unavailable`.
 
 **Configuración:**
 
 | Variable | Valores |
 |---|---|
-| `LLM_PROVIDER` | `fake`: determinista, sin LLM, para desarrollo y tests. `openai_compatible`: cualquier proveedor con API compatible con OpenAI. |
-| `LLM_BASE_URL`, `LLM_MODEL` | Por ejemplo, `http://ollama:11434/v1` y un modelo local, o la URL y el modelo de una API externa. |
-| `LLM_API_KEY` | Solo si el proveedor la exige. |
+| `LLM_PROVIDER` | `openai_compatible` (por defecto): el modelo local servido por Ollama, con su API compatible con OpenAI. `fake`: determinista, sin LLM, para desarrollo y tests. |
+| `LLM_BASE_URL`, `LLM_MODEL` | `http://ollama:11434/v1` y el modelo local. |
+| `LLM_BATCH_SIZE` | Máximo de reseñas por pedido. Es la misma variable con la que el sanitizador arma sus lotes: se define una sola vez en el compose. |
+| `LLM_ITEMS_PER_CALL`, `LLM_MAX_CONCURRENCY` | Internas del adaptador: reseñas por llamada al modelo y llamadas en curso a la vez entre todos los pedidos (igual a los slots de Ollama). El adaptador atiende pedidos concurrentes. |
 
-`openai_compatible` cubre **las dos opciones que están evaluando**: Ollama expone una API compatible con OpenAI, igual que la mayoría de las APIs externas. Cuando decidan el LLM, se configura sin tocar el código del sanitizador ni el del adaptador.
+**Solo hay un modelo local**, servido por el servicio `ollama` del compose: no hay proveedores remotos ni API keys, y ni el adaptador ni Ollama tienen salida a internet (03 §8). El detalle está en [llm-adapter/spec.md](../../llm-adapter/spec.md).
 
 Si más adelante implementan las funciones opcionales con LLM (traducción o chat, RF-LLM), se agregan como nuevos endpoints de este servicio.

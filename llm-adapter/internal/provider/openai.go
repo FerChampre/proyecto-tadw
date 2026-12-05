@@ -1,0 +1,230 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+// Instrucciones al modelo. En inglés, porque los modelos chicos las siguen mejor; la
+// justificación se pide en español, pero el idioma no se valida (spec A5).
+const systemPrompt = "You rate movie reviews. For each numbered review, return under its number " +
+	"a rating from 1 (very negative) to 5 (very positive) and a short justification " +
+	"in Spanish (at most 12 words) explaining the rating."
+
+// MaxJustificationChars es el largo máximo que el esquema le permite al modelo. Acota
+// cuánto puede escribir, y con eso cuánto tarda una llamada: la justificación es la
+// mayor parte de la salida. Con 80 en vez de 120, cada reseña tarda un 30 % menos y
+// la nota es igual de coherente (BENCHMARK.md). Queda por debajo de los 300 caracteres
+// de la spec, que igual se validan después (spec §4.3).
+const MaxJustificationChars = 80
+
+// Tokens que se le permiten al modelo por reseña, más un margen fijo (plan §4.1). El
+// esquema ya acota la salida; este límite es la última defensa contra una respuesta
+// que no termina.
+const (
+	maxTokensPerItem = 80
+	maxTokensBase    = 40
+)
+
+// maxResponseBytes acota cuánto se lee de una respuesta del modelo.
+const maxResponseBytes = 4 << 20
+
+// OpenAI habla con la API de Ollama compatible con OpenAI (plan §4.3).
+type OpenAI struct {
+	endpoint string
+	model    string
+	client   *http.Client
+}
+
+// NewOpenAI arma el proveedor. maxConns es el máximo de llamadas en curso, para que el
+// cliente HTTP reutilice esas conexiones.
+func NewOpenAI(baseURL, model string, maxConns int) *OpenAI {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = maxConns
+	return &OpenAI{
+		endpoint: strings.TrimRight(baseURL, "/") + "/chat/completions",
+		model:    model,
+		// Sin Timeout: cada llamada trae su propio contexto con LLM_TIMEOUT_S.
+		client: &http.Client{Transport: transport},
+	}
+}
+
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type jsonSchema struct {
+	Name   string          `json:"name"`
+	Strict bool            `json:"strict"`
+	Schema json.RawMessage `json:"schema"`
+}
+
+type responseFormat struct {
+	Type       string     `json:"type"`
+	JSONSchema jsonSchema `json:"json_schema"`
+}
+
+type chatRequest struct {
+	Model          string         `json:"model"`
+	Messages       []chatMessage  `json:"messages"`
+	Temperature    float64        `json:"temperature"`
+	MaxTokens      int            `json:"max_tokens"`
+	ResponseFormat responseFormat `json:"response_format"`
+}
+
+type chatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+}
+
+// Infer hace una llamada al modelo con todas las reseñas del grupo.
+func (o *OpenAI) Infer(ctx context.Context, items []Item) ([]Output, error) {
+	payload, err := json.Marshal(o.request(items))
+	if err != nil {
+		return nil, fmt.Errorf("%w: no se pudo armar el pedido: %v", ErrConfig, err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return nil, transportError(ctx, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return nil, transportError(ctx, err)
+	}
+
+	switch {
+	case resp.StatusCode >= 500:
+		return nil, fmt.Errorf("%w: status %d: %s", ErrUnavailable, resp.StatusCode, excerpt(body))
+	case resp.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("%w: status %d: %s", ErrConfig, resp.StatusCode, excerpt(body))
+	}
+
+	var chat chatResponse
+	if err := json.Unmarshal(body, &chat); err != nil || len(chat.Choices) == 0 {
+		return nil, fmt.Errorf("%w: la respuesta no tiene la forma de chat/completions", ErrUnreadable)
+	}
+	return parseResults(chat.Choices[0].Message.Content, len(items))
+}
+
+func (o *OpenAI) request(items []Item) chatRequest {
+	var user strings.Builder
+	for i, item := range items {
+		// Una reseña por línea: los saltos de línea del texto pasan a espacios.
+		fmt.Fprintf(&user, "%d. %s\n", i+1, strings.Join(strings.Fields(item.Text), " "))
+	}
+	return chatRequest{
+		Model: o.model,
+		Messages: []chatMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: user.String()},
+		},
+		Temperature: 0,
+		MaxTokens:   maxTokensPerItem*len(items) + maxTokensBase,
+		ResponseFormat: responseFormat{
+			Type:       "json_schema",
+			JSONSchema: jsonSchema{Name: "ratings", Strict: true, Schema: Schema(len(items))},
+		},
+	}
+}
+
+// Schema es el esquema de la respuesta para un grupo de k reseñas: un objeto con una
+// clave por reseña ("1".."k"), todas obligatorias, y en cada una la nota (1..5) y la
+// justificación. Ollama restringe la generación a él, así que el modelo devuelve cada
+// número exactamente una vez y en orden: no puede repetir ni saltear reseñas.
+//
+// Se arma como texto y no con un map: encoding/json ordena las claves de un map, y el
+// modelo genera las propiedades en el orden del esquema. Con la justificación antes
+// que la nota (orden alfabético), los modelos chicos se confunden (plan §4.3).
+func Schema(k int) json.RawMessage {
+	item := fmt.Sprintf(`{"type":"object","properties":{`+
+		`"rating":{"type":"integer","enum":[1,2,3,4,5]},`+
+		`"justification":{"type":"string","minLength":1,"maxLength":%d}},`+
+		`"required":["rating","justification"],"additionalProperties":false}`, MaxJustificationChars)
+	properties := make([]string, k)
+	required := make([]string, k)
+	for i := range k {
+		properties[i] = fmt.Sprintf(`"%d":%s`, i+1, item)
+		required[i] = fmt.Sprintf(`"%d"`, i+1)
+	}
+	return json.RawMessage(`{"type":"object","properties":{` + strings.Join(properties, ",") +
+		`},"required":[` + strings.Join(required, ",") + `],"additionalProperties":false}`)
+}
+
+// parseResults traduce el contenido del modelo a una salida por ítem. El modelo nunca
+// ve los ids: cada resultado viene bajo el número de la reseña (plan §4.3).
+func parseResults(content string, k int) ([]Output, error) {
+	var byNumber map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(stripFences(content)), &byNumber); err != nil || byNumber == nil {
+		return nil, fmt.Errorf("%w: el contenido no es un objeto JSON", ErrUnreadable)
+	}
+	outputs := make([]Output, k)
+	found := 0
+	for i := range outputs {
+		raw, ok := byNumber[strconv.Itoa(i+1)]
+		if !ok {
+			continue // falta: ese ítem vuelve inválido (I4)
+		}
+		found++
+		var entry struct {
+			Rating        json.RawMessage `json:"rating"`
+			Justification json.RawMessage `json:"justification"`
+		}
+		if json.Unmarshal(raw, &entry) == nil {
+			outputs[i] = Output{Rating: entry.Rating, Justification: entry.Justification}
+		}
+	}
+	if found == 0 {
+		return nil, fmt.Errorf("%w: el contenido no tiene ninguna de las reseñas pedidas", ErrUnreadable)
+	}
+	return outputs, nil // las claves que no se pidieron se ignoran (I5)
+}
+
+// stripFences tolera un bloque ```json ... ``` alrededor del JSON.
+func stripFences(content string) string {
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "```") {
+		return trimmed
+	}
+	trimmed = strings.TrimPrefix(trimmed, "```")
+	trimmed = strings.TrimPrefix(trimmed, "json")
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(trimmed), "```"))
+}
+
+// transportError clasifica un error de red: el timeout de la llamada y la conexión
+// rechazada son ErrUnavailable; si el pedido se canceló desde afuera, devuelve eso.
+func transportError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			return fmt.Errorf("%w: sin respuesta dentro del timeout", ErrUnavailable)
+		}
+		return ctxErr
+	}
+	return fmt.Errorf("%w: %v", ErrUnavailable, err)
+}
+
+func excerpt(body []byte) string {
+	const limit = 200
+	text := strings.TrimSpace(string(body))
+	if len(text) > limit {
+		return text[:limit] + "…"
+	}
+	return text
+}

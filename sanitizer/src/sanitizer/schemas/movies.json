@@ -1,0 +1,40 @@
+{
+  "$jsonSchema": {
+    "bsonType": "object",
+    "required": ["_id", "title", "genres", "plot", "type", "imdb"],
+    "properties": {
+      "_id":       { "bsonType": "objectId" },
+      "title":     { "bsonType": "string", "pattern": "^\\S+( \\S+)*$" },
+      "year":      { "bsonType": ["int", "long", "null"], "minimum": 1870 },
+      "runtime":   { "bsonType": ["int", "long", "null"], "minimum": 1 },
+      "genres":    {
+        "bsonType": "array",
+        "uniqueItems": true,
+        "items": { "enum": ["Action", "Adventure", "Animation", "Biography", "Comedy", "Crime",
+                            "Documentary", "Drama", "Family", "Fantasy", "Film-Noir", "History",
+                            "Horror", "Music", "Musical", "Mystery", "News", "Romance", "Sci-Fi",
+                            "Short", "Sport", "Talk-Show", "Thriller", "War", "Western"] }
+      },
+      "plot":      { "bsonType": "string" },
+      "fullplot":  { "bsonType": ["string", "null"] },
+      "poster":    { "bsonType": ["string", "null"] },
+      "cast":      { "bsonType": "array", "items": { "bsonType": "string" } },
+      "directors": { "bsonType": "array", "items": { "bsonType": "string" } },
+      "writers":   { "bsonType": "array", "items": { "bsonType": "string" } },
+      "countries": { "bsonType": "array", "items": { "bsonType": "string" } },
+      "languages": { "bsonType": "array", "items": { "bsonType": "string" } },
+      "released":  { "bsonType": ["date", "null"] },
+      "rated":     { "bsonType": ["string", "null"] },
+      "type":      { "enum": ["movie", "series"] },
+      "imdb": {
+        "bsonType": "object",
+        "required": ["id"],
+        "properties": {
+          "id":     { "bsonType": ["int", "long"] },
+          "rating": { "bsonType": ["double", "null"], "minimum": 0, "maximum": 10 },
+          "votes":  { "bsonType": ["int", "long", "null"], "minimum": 0 }
+        }
+      }
+    }
+  }
+}

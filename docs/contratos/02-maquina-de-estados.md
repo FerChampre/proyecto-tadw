@@ -10,9 +10,11 @@ El enunciado define dos escenarios, los dos con el compose entero: el **cold sta
 
 - cold start y warm start;
 - caídas y reinicios de contenedores **sin pérdida de volúmenes**, por ejemplo un servicio que se cae porque sus dependencias todavía no están listas;
-- un cold start interrumpido (Ctrl+C) y vuelto a levantar.
+- un cold start interrumpido (Ctrl+C) **después** de que terminó la curación, por ejemplo durante el entrenamiento del recomendador.
 
-**Fuera de alcance:** borrar o recrear **un solo volumen**, sobre todo el de Mongo. En ese caso la solución es `docker compose down -v`, y se documenta en el README como limitación conocida.
+**Fuera de alcance**, en los dos casos la solución es `docker compose down -v` y se documenta en el README como limitación conocida:
+- borrar o recrear **un solo volumen**, sobre todo el de Mongo;
+- cortar el cold start **mientras corre la curación** (Ctrl+C, un error inesperado del sanitizador o un contenedor que se cae): no se garantiza que volver a levantar retome la curación.
 
 ---
 
@@ -33,15 +35,13 @@ El enunciado define dos escenarios, los dos con el compose entero: el **cold sta
 stateDiagram-v2
     [*] --> initializing
     initializing --> curation_started : T1
-    curation_started --> curation_started : T1 (sanitizador reiniciado a mitad)
     curation_started --> curation_finished : T2
     curation_finished --> indexed : T3
-    curation_finished --> curation_started : T1 (raro)
 ```
 
 | # | De → A | Publica | Cuándo |
 |---|---|---|---|
-| T1 | `initializing`, `curation_started` o `curation_finished` → `curation_started` | sanitizador | Arranca y **no está la marca de curación** (§5). Desde `initializing` es el cold start. Desde `curation_started`, el sanitizador se cayó o se cortó el cold start a mitad. Desde `curation_finished`, el corte cayó justo entre publicar y guardar la marca (una ventana de milisegundos). |
+| T1 | `initializing` → `curation_started` | sanitizador | Arranca y **no está la marca de curación** (§5): es el cold start. Si la curación se corta a mitad y el sanitizador vuelve a arrancar, publica `curation_started` otra vez, pero ese caso está fuera de alcance (§1). |
 | T2 | `curation_started` → `curation_finished` | sanitizador | Terminó la curación. |
 | T3 | `curation_finished` → `indexed` | recomendador | Guardó el modelo en su volumen y lo tiene cargado en memoria. |
 
@@ -76,7 +76,7 @@ El sanitizador guarda en la colección `curation` un documento que **solo existe
 { "_id": "current", "finished_at": "2026-12-01T14:03:20Z" }
 ```
 
-Lo usa **solo el sanitizador** para decidir al arrancar si tiene que curar. Si no hay marca, los datos se acaban de cargar desde el dataset (los scripts de `initdb.d` solo corren con el volumen vacío) o la curación anterior no terminó; los dos casos se resuelven volviendo a curar.
+Lo usa **solo el sanitizador** para decidir al arrancar si tiene que curar. Si no hay marca, los datos se acaban de cargar desde el dataset (los scripts de `initdb.d` solo corren con el volumen vacío) y hay que curar. Si en cambio la curación anterior se cortó a mitad, está fuera de alcance (§1).
 
 ---
 
@@ -90,7 +90,7 @@ No lee el stream.
 si existe la marca: terminar sin publicar nada                 # warm start
 si no:
     publicar curation_started                                  # T1
-    curar (pasos idempotentes) + índices únicos + validador
+    curar + índices únicos + validador
     publicar curation_finished y esperar la confirmación       # T2
     guardar la marca
 ```
@@ -150,7 +150,6 @@ La tabla depende **solo del estado**, no de si el recomendador ya está listo. E
 | Cold start | `initializing` → T1 → T2 → T3 |
 | Warm start | El sanitizador ve la marca y no publica. El recomendador carga su modelo y no publica. El estado es `indexed` desde el primer instante. |
 | Un servicio se cae al arrancar y se reinicia | Relee el stream y reacciona al estado actual. |
-| Se corta el cold start durante la curación | Al volver a levantar, T1 otra vez, curación de nuevo (sin efectos dobles), T2, T3. |
 | Se corta el cold start durante el entrenamiento | La marca existe, así que el sanitizador no hace nada. El recomendador no tiene modelo: entrena y hace T3. |
 | El recomendador se cae y se reinicia (con su volumen) | Carga su modelo y el estado sigue en `indexed`. |
 | Hay votos pendientes en la cola al apagar | Persisten en RabbitMQ y `catalog-api` los procesa al ver `curation_finished` o `indexed`. |
@@ -177,4 +176,4 @@ Campo `state` (`curation_started` | `curation_finished` | `indexed`; `initializi
 | # | Pregunta | Decisión |
 |---|---|---|
 | **V1** | ¿En qué estado se habilitan los votos? | En **`curation_finished`**: el enunciado pide pausar las reseñas "hasta que el catálogo adquiera consistencia" (§4.A.3), y eso ocurre al terminar la curación, sin esperar al recomendador. |
-| **V2** | ¿Qué pasa si una dependencia falla (el LLM, Mongo, RabbitMQ o `catalog-api`)? | **No hay estado de error.** Cada llamada tiene un **timeout** y, si falla, se **reintenta con backoff exponencial con tope**. Los valores se configuran por variable de entorno. Mientras tanto el estado no cambia: por ejemplo, queda en `curation_started` mientras el LLM no responda, y `/audit` y los logs muestran el progreso. Los reintentos se hacen dentro del proceso y no reiniciando el contenedor: así no se pierde el trabajo hecho y no se vuelve a curar desde el principio. Qué hacer con una reseña cuya respuesta del LLM sigue siendo inválida después de varios intentos se define en las reglas de curación. |
+| **V2** | ¿Qué pasa si una dependencia falla (el LLM, Mongo, RabbitMQ o `catalog-api`)? | **No hay estado de error.** Cada llamada tiene un **timeout** y, si falla, se **reintenta con backoff exponencial con tope**. Los valores se configuran por variable de entorno. Mientras tanto el estado no cambia: por ejemplo, queda en `curation_started` mientras el LLM no responda, y `/audit` y los logs muestran el progreso. Los reintentos se hacen dentro del proceso y no reiniciando el contenedor: así no se pierde el trabajo hecho y no se vuelve a curar desde el principio. Que el LLM no pueda resolver una reseña no es una falla de dependencia: el sanitizador hace un solo intento y elimina esa reseña ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3). |

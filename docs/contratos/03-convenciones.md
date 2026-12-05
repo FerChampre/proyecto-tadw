@@ -95,7 +95,7 @@ Por `stdout`, **una línea JSON por evento**, con al menos `ts`, `level` (`debug
 | `frontend_net` | `frontend`, `backend` | **no**: Docker no permite publicar puertos en el host desde una red interna |
 | `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `sanitizer`, `llm-adapter`, `rabbitmq` | sí |
 | `data_net` | `mongo`, `catalog-api`, `sanitizer`, `auditor` | sí |
-| `egress_net` | `llm-adapter` (y el contenedor del LLM local, si lo hay) | **no**: es la única red con salida a internet |
+| `llm_net` | `llm-adapter`, `ollama` | sí: el modelo es local y se descarga durante el build, así que nadie necesita salida a internet mientras corre |
 
 El `frontend` solo está en `frontend_net`: **no puede resolver `mongo` ni conectarse** (requisito obligatorio del enunciado). Que `frontend_net` no sea interna solo le da salida a internet, no acceso a `mongo`, que está únicamente en `data_net`.
 

@@ -117,9 +117,9 @@ Lo publican `sanitizer` y `recommender`; lo leen `backend`, `catalog-api` y `rec
 | *(comunes)* | | `emitted_by`: `sanitizer`. |
 | `record` | object | Registro de auditoría con los campos de [01-modelo-canonico.md](01-modelo-canonico.md) §3.4 (`record_id`, `category`, `action`, `collection`, `document_id`, `field`, `before`, `after`, `source`, `justification`, `occurred_at`). |
 
-**`record_id` es determinista**: se calcula a partir de `collection`, `document_id`, `field` y `category` (por ejemplo, con un UUID v5). Si la curación se interrumpe y se vuelve a correr, el mismo cambio produce el mismo `record_id`.
+**`record_id` es determinista**: se calcula a partir de `collection`, `document_id`, `field` y `category` (por ejemplo, con un UUID v5). Si el mismo mensaje llega dos veces (la entrega es "al menos una vez", y el sanitizador reenvía el mensaje si se le cae la conexión antes de la confirmación), el auditor no lo duplica.
 
-**Orden en el sanitizador: publicar el registro (con confirmación) y recién después aplicar el cambio en Mongo.** Si se cae entre las dos cosas, al volver a curar el cambio se aplica y se vuelve a publicar con el mismo `record_id`. Así ningún cambio aplicado queda sin auditar.
+**Orden en el sanitizador: publicar el registro (con confirmación) y recién después aplicar el cambio en Mongo** (RF-SAN-11). Así ningún cambio llega a Mongo sin su registro confirmado.
 
 **Consumidor (`auditor`):** inserta el registro con `_id = record_id`. Si ya existe (error de clave duplicada), lo considera hecho y hace el ack. Así las métricas de `/audit` cuadran exactamente con lo aplicado (RF-AUD).
 
