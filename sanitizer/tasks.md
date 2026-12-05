@@ -42,9 +42,10 @@ Los casos de la spec se nombran por su ID (`F4.3`, `C2`…) y los tests llevan e
 | T22 | Ciclo de vida completo | H5 Ciclo de vida | T09–T14, T17–T21 | ✅ |
 | T23 | Dependencias caídas | H5 Ciclo de vida | T22 | ✅ |
 | T24 | Dataset completo y conteos esperados | H6 Validación | T23 | ✅ |
-| T25 | Prueba en el compose | H6 Validación | T03, T24 + externos | ⬜ |
+| T25 | Prueba en el compose | H6 Validación | T03, T24 + externos | ✅ |
 | T26 | Sacar del alcance la curación interrumpida (A16) | H7 Cambios de spec | T24 | ✅ |
 | T27 | Fechas futuras al momento de referencia (A15) | H7 Cambios de spec | T26 | ✅ |
+| T28 | `LLM_BATCH_SIZE` sin tope fijo, compartida con `llm-adapter` | H7 Cambios de spec | T27 | ✅ |
 
 **Se pueden repartir.** H1–H3 son código puro y no necesitan Docker. T15–T20 (infraestructura) pueden avanzar en paralelo con H1–H3, porque solo dependen del esqueleto. Todo confluye en T22.
 
@@ -320,8 +321,13 @@ Cada fase es una función `snapshot → list[Change]`. Los tests arman los docum
   - Con `docker compose exec mongo mongosh` se ve la marca, ningún `rating` fuera de 1..5 ni nulo, y los índices y validadores aplicados.
   - En `system.state`, el último estado es `curation_finished` (o `indexed`, si el recomendador ya existe).
 - **Depende de otros equipos:**
-  - `llm-adapter` tiene que responder `POST /v1/rating-inference`, al menos con `LLM_PROVIDER=fake`. Hoy es un Dockerfile provisorio: el sanitizer recibiría un 404 y terminaría con C7.
+  - `llm-adapter` tiene que responder `POST /v1/rating-inference`, al menos con `LLM_PROVIDER=fake`. Ya está implementado, con el modelo local por defecto.
   - Para ver los registros en `/audit` hace falta además el `auditor`. Sin él, los mensajes quedan esperando en `auditor.curation-changes`, que no afecta al sanitizer.
+- **Resultado (2026-12-05), con el modelo real (`qwen2.5:0.5b`) y en un proyecto de compose aparte (`-p dcic-e2e`, para no tocar los volúmenes de desarrollo):**
+  - Cold start: código 0 en 10,1 min, de los que 9,5 son la imputación de 2.129 reseñas; ninguna volvió `invalid_output`.
+  - Las postcondiciones de `tests/support/postconditions.py` (1–17 y 19), corridas contra ese Mongo: 0 violaciones. 14.246 registros de auditoría; `system.state` con `curation_started` y `curation_finished`.
+  - Warm start: código 0 en 2 s, sin publicar nada en `auditor.curation-changes` ni en `system.state`.
+  - Detalle en `llm-adapter/BENCHMARK.md` §4.
 
 ---
 
@@ -352,3 +358,9 @@ Cambios de comportamiento decididos después de terminar H0–H6. Siguen el mism
   - Unitarios de `clamp_future` y casos **F4.8**, **F8.5**, **F8.8** y **F8.9**.
   - C2 sobre el mini-dataset pasa con el esperado actualizado y la postcondición 19.
   - El dataset completo pasa. En el diff de `expected_counts.json` solo cambia `invalid_date`, y el anexo §10 de la spec coincide con el archivo.
+
+### T28 — `LLM_BATCH_SIZE` sin tope fijo, compartida con `llm-adapter`
+
+- **Qué:** el tamaño del lote deja de estar limitado a 20 en la configuración del sanitizer. Se define una sola vez en el compose (ancla `x-llm-batch`) y la usan el sanitizer (tamaño de sus lotes) y `llm-adapter` (máximo que acepta por pedido).
+- **Spec:** §2, §5.5; decisión A8 de [llm-adapter/spec.md](../llm-adapter/spec.md); 05 §5. **Plan:** §5.10.
+- **Cierra con:** `test_config.py` acepta 1, 20 y 200 y rechaza 0, decimales y texto; el compose pasa la misma variable a los dos servicios.

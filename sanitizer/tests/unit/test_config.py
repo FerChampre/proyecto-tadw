@@ -38,7 +38,6 @@ def test_overrides() -> None:
         ("LLM_ADAPTER_TIMEOUT_S", "nan"),
         ("RETRY_MAX_BACKOFF_S", "inf"),
         ("LLM_BATCH_SIZE", "0"),
-        ("LLM_BATCH_SIZE", "21"),
         ("LLM_BATCH_SIZE", "2.5"),
         ("LLM_BATCH_SIZE", "x"),
         ("MONGO_URI", ""),
@@ -51,9 +50,11 @@ def test_invalid_value_raises_config_error_naming_variable(name: str, value: str
         Config.from_env({name: value})
 
 
-def test_batch_size_bounds_are_valid() -> None:
+def test_batch_size_sin_tope_fijo() -> None:
+    # El máximo lo fija la misma variable en llm-adapter (A8 de su spec), no el sanitizer.
     assert Config.from_env({"LLM_BATCH_SIZE": "1"}).llm_batch_size == 1
     assert Config.from_env({"LLM_BATCH_SIZE": "20"}).llm_batch_size == 20
+    assert Config.from_env({"LLM_BATCH_SIZE": "200"}).llm_batch_size == 200
 
 
 def test_mongo_uri_without_database_raises() -> None:

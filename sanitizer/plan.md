@@ -4,7 +4,7 @@
 
 Este plan dice **cómo** se implementa lo que pide [spec.md](spec.md). No agrega comportamiento: si al implementar aparece algo que la spec no resuelve, primero se actualiza la spec (y el contrato que corresponda) y después el código.
 
-Fuera de esta carpeta, el plan cambia una sola cosa: agrega la variable `LLM_BATCH_SIZE` al servicio `sanitizer` del `docker-compose.yml` (§5.10).
+Fuera de esta carpeta, el plan cambia una sola cosa: la variable `LLM_BATCH_SIZE` del `docker-compose.yml`, que comparte con `llm-adapter` (§5.10).
 
 ---
 
@@ -209,7 +209,7 @@ Sigue las reglas de JSON de 03 §3 y 04 §5.3, con un `json.JSONEncoder` propio:
 ### 5.6 `llm-adapter` (`infra/llm_client.py`)
 
 - `httpx.Client(base_url=LLM_ADAPTER_URL, timeout=LLM_ADAPTER_TIMEOUT_S)`.
-- **Lotes secuenciales** de `LLM_BATCH_SIZE` reseñas (máximo 20): son unas 107 llamadas. Con un LLM local, las llamadas en paralelo no aceleran porque el modelo las procesa de a una. Con una API externa sí ayudarían, y se agregaría una variable de concurrencia, pero la spec no lo pide.
+- **Lotes secuenciales** de `LLM_BATCH_SIZE` reseñas (el máximo lo fija la misma variable en el adaptador): son unas 107 llamadas. Con un LLM local, las llamadas en paralelo no aceleran porque el modelo las procesa de a una. Con una API externa sí ayudarían, y se agregaría una variable de concurrencia, pero la spec no lo pide.
 - **Reintento sin límite** (backoff, `warn`) ante timeout, error de red o `503`. Ante cualquier otro status: excepción y C7.
 - **Validación de la respuesta** (spec F5, en `f5_imputation.to_changes`, código puro):
   - Imputar solo si `type(rating) is int`, `1 <= rating <= 5` y `justification` es un string no vacío.
@@ -251,7 +251,7 @@ Un helper de unas 20 líneas, sin dependencias: `retry_forever(fn, is_transient,
 | `LLM_ADAPTER_URL` | `http://llm-adapter:8000` | |
 | `LLM_ADAPTER_TIMEOUT_S` | `90` | Timeout de `httpx`. |
 | `RETRY_MAX_BACKOFF_S` | `30` | Tope del backoff. |
-| `LLM_BATCH_SIZE` | `20` | **Nueva.** Entero entre 1 y 20; hay que agregarla al compose. |
+| `LLM_BATCH_SIZE` | `20` | Entero mayor o igual que 1. Se define una sola vez en el compose (ancla `x-llm-batch`) y la comparte `llm-adapter`, que la usa como máximo por pedido. |
 
 `Config.from_env()` valida tipos y rangos al arrancar. Un valor inválido es un error de configuración: log `error` y `exit 1`.
 
@@ -302,7 +302,7 @@ Tres niveles, con marcadores de `pytest`:
 ### 6.3 Dataset completo
 
 - Mongo se inicializa como en el compose: se monta `dataset/dataset` y se usa el `mongo-init.sh` de la cátedra.
-- El `llm-adapter` falso es determinista sobre 2.139 reseñas: la nota sale de un hash del ID y una fracción fija de IDs responde `invalid_output`, para ejercitar también las eliminaciones.
+- El `llm-adapter` falso es determinista sobre las 2.129 reseñas que llegan a F5: la nota sale de un hash del ID y una fracción fija de IDs responde `invalid_output`, para ejercitar también las eliminaciones.
 - `support/postconditions.py` verifica las postcondiciones 1–17 con consultas a Mongo (`$type`, `$regex`, agregaciones). **No importa código del sanitizer**, para que la verificación sea independiente. Contra la base del compose no se puede correr desde el host, porque `mongo` solo está en `data_net`, que es interna; ahí se verifica con `docker compose exec mongo mongosh`.
 - **Conteos (postcondición 18):** la primera corrida genera `tests/dataset/expected_counts.json`. Se revisa contra el anexo de la spec (§10) y se versiona. Desde ahí, el test compara exacto. Si un cambio de reglas mueve un conteo, se regenera a propósito y se actualiza la spec.
 
@@ -314,7 +314,7 @@ Tres niveles, con marcadores de `pytest`:
 - Usuario sin privilegios. `CMD ["python", "-m", "sanitizer"]` dentro del entorno virtual.
 - `.dockerignore` excluye `tests/`, los `.md` y `.venv/`. La imagen no lleva tests.
 - Sin `EXPOSE` ni healthcheck: es un worker sin HTTP. El compose ya lo declara así.
-- Cambio en `docker-compose.yml`: agregar `LLM_BATCH_SIZE: "20"` al `environment` de `sanitizer`.
+- Cambio en `docker-compose.yml`: `LLM_BATCH_SIZE` se define en el ancla `x-llm-batch`, que usan `sanitizer` y `llm-adapter`.
 
 ## 8. Comandos de desarrollo
 

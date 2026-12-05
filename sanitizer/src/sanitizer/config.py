@@ -37,8 +37,9 @@ def _batch_size(env: Mapping[str, str], name: str, default: str) -> int:
         value = int(raw)
     except ValueError:
         raise ConfigError(f"{name}: no es un entero ({raw!r})") from None
-    if not 1 <= value <= 20:
-        raise ConfigError(f"{name}: debe estar entre 1 y 20 ({raw!r})")
+    # Sin tope fijo: el máximo lo fija la misma variable en llm-adapter.
+    if value < 1:
+        raise ConfigError(f"{name}: debe ser un entero mayor o igual que 1 ({raw!r})")
     return value
 
 

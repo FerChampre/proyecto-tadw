@@ -14,7 +14,7 @@ def test_el_paquete_se_importa() -> None:
 
 
 def test_C7_configuracion_invalida_termina_con_codigo_1() -> None:
-    env = os.environ | {"LLM_BATCH_SIZE": "99"}
+    env = os.environ | {"LLM_BATCH_SIZE": "0"}
     result = subprocess.run(
         [sys.executable, "-m", "sanitizer"], capture_output=True, text=True, timeout=30, env=env
     )

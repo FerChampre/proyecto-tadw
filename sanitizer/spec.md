@@ -34,9 +34,9 @@ El `sanitizer` es un worker sin HTTP que corre una vez por arranque del sistema.
 |---|---|
 | Mongo (`peliculas-proyectos`) | Lee y escribe `movies`, `reviews` y `curation`; crea índices y aplica el validador (`createIndex`, `collMod`). Nada más (03 §9). |
 | RabbitMQ | Publica en el stream `system.state` (exchange por defecto) y en el exchange `curation` con routing key `curation.change_applied`. Siempre con *publisher confirms*. No declara topología (04 §2). |
-| `llm-adapter` | `POST /v1/rating-inference`, lotes de 1 a 20 reseñas (05 §5). |
+| `llm-adapter` | `POST /v1/rating-inference`, lotes de hasta `LLM_BATCH_SIZE` reseñas (05 §5). |
 
-**Configuración** (variables de entorno, 03 §5). Ya están en el compose: `MONGO_URI`, `MONGO_TIMEOUT_S`, `RABBITMQ_URI`, `RABBITMQ_TIMEOUT_S`, `LLM_ADAPTER_URL`, `LLM_ADAPTER_TIMEOUT_S`, `RETRY_MAX_BACKOFF_S`. Falta una, que hay que agregar al compose con su valor por defecto: el tamaño de lote para el LLM (máximo 20).
+**Configuración** (variables de entorno, 03 §5). Ya están en el compose: `MONGO_URI`, `MONGO_TIMEOUT_S`, `RABBITMQ_URI`, `RABBITMQ_TIMEOUT_S`, `LLM_ADAPTER_URL`, `LLM_ADAPTER_TIMEOUT_S`, `RETRY_MAX_BACKOFF_S` y `LLM_BATCH_SIZE`, cuántas reseñas van en cada pedido a `llm-adapter`. Esta última se define una sola vez en el compose y la comparte el adaptador, que la usa como máximo por pedido.
 
 ---
 
@@ -180,7 +180,7 @@ Todas las fases publican sus registros con `source = rule`, salvo las imputacion
 El registro es la misma categoría · `deleted` · `field: null` · `before`: documento completo · `source: rule`. Con un solo intento, cada salida inválida del modelo es una reseña menos; la cantidad queda a la vista en `/audit`.
 
 **Llamadas a `llm-adapter`:**
-- Lotes de hasta 20 reseñas (`id` = ID de la reseña, `text` = `comment`).
+- Lotes de `LLM_BATCH_SIZE` reseñas (`id` = ID de la reseña, `text` = `comment`).
 - Respuesta `200`: cada ítem se procesa por separado, según lo anterior.
 - `503`, timeout o error de red: se reintenta **el mismo lote** con backoff, sin límite y sin que cuente como intento (V2). Que el adaptador no esté disponible no es una salida inválida.
 - Otro status (por ejemplo, `400`): es un bug; se aplica C7.
