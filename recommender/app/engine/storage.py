@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,9 @@ ARTIFACT_SCHEMA_VERSION = 1
 MANIFEST_FILE = "manifest.json"
 META_FILE = "model_meta.json"
 ARRAYS_FILE = "model_arrays.npz"
+ONLINE_REVIEWS_FILE = "online_reviews.ndjson"
+
+_ONLINE_LOG_LOCK = threading.Lock()
 
 
 def _atomic_write_bytes(target: Path, data: bytes) -> None:
@@ -119,10 +123,67 @@ def save_model(model: HybridRecommender, model_dir: Path) -> None:
         model_dir / MANIFEST_FILE,
         json.dumps(manifest_payload, separators=(",", ":")).encode("utf-8"),
     )
+    # Remove any previous incremental log superseded by this full training snapshot.
+    (model_dir / ONLINE_REVIEWS_FILE).unlink(missing_ok=True)
     logger.info(
         "Model artifacts saved atomically",
         extra={"model_dir": str(model_dir), "movies": len(model.movie_ids)},
     )
+
+
+def append_online_review(
+    model_dir: Path,
+    user_id: str,
+    movie_id: str,
+    rating: int,
+    timestamp: float | None,
+) -> None:
+    """Append one applied review.stored update to disk so Warm Start preserves exclusions/fold-in."""
+    model_dir.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(
+        {
+            "user_id": user_id,
+            "movie_id": movie_id,
+            "rating": rating,
+            "timestamp": timestamp,
+        },
+        separators=(",", ":"),
+    ) + "\n"
+    log_path = model_dir / ONLINE_REVIEWS_FILE
+    with _ONLINE_LOG_LOCK:
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+
+def _replay_online_reviews(model: HybridRecommender, model_dir: Path) -> int:
+    log_path = model_dir / ONLINE_REVIEWS_FILE
+    if not log_path.is_file():
+        return 0
+    replayed = 0
+    with open(log_path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                rec = json.loads(text)
+                if not isinstance(rec, dict):
+                    continue
+                if model.apply_review(
+                    user_id=str(rec["user_id"]),
+                    movie_id=str(rec["movie_id"]),
+                    rating=int(rec["rating"]),
+                    timestamp=rec.get("timestamp"),
+                ):
+                    replayed += 1
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "Skipping malformed line in online_reviews.ndjson",
+                    extra={"error": str(exc)},
+                )
+    return replayed
 
 
 def load_model(
@@ -180,11 +241,7 @@ def load_model(
         offset = end
 
     effective_weight = collab_weight if collab_weight is not None else float(meta.get("collab_weight", 0.85))
-    logger.info(
-        "Model artifacts loaded from disk",
-        extra={"model_dir": str(model_dir), "movies": len(meta["movie_ids"])},
-    )
-    return HybridRecommender(
+    model = HybridRecommender(
         movie_ids=meta["movie_ids"],
         user_id_to_idx=meta["user_id_to_idx"],
         baseline=baseline,
@@ -194,3 +251,13 @@ def load_model(
         min_user_ratings=min_user_ratings,
         collab_weight=effective_weight,
     )
+    replayed = _replay_online_reviews(model, model_dir)
+    logger.info(
+        "Model artifacts loaded from disk",
+        extra={
+            "model_dir": str(model_dir),
+            "movies": len(meta["movie_ids"]),
+            "online_reviews_replayed": replayed,
+        },
+    )
+    return model

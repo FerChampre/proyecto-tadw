@@ -53,10 +53,22 @@ def test_parse_movie_discards_missing_identity_or_title() -> None:
 
 def test_parse_rating_rejects_corrupt_and_anonymous() -> None:
     assert parse_rating_line({"user_id": "usr_0000", "movie_id": "573a13a4f29313caabd10527", "rating": 4}) is None
+    assert parse_rating_line({"user_id": "usr_2001", "movie_id": "573a13a4f29313caabd10527", "rating": 4}) is None
+    assert parse_rating_line({"user_id": "usr_9999", "movie_id": "573a13a4f29313caabd10527", "rating": 4}) is None
     assert parse_rating_line({"user_id": "", "movie_id": "573a13a4f29313caabd10527", "rating": 4}) is None
     assert parse_rating_line({"user_id": "usr_0001", "movie_id": "573a13a4f29313caabd10527", "rating": None}) is None
     assert parse_rating_line({"user_id": "usr_0001", "movie_id": "573a13a4f29313caabd10527", "rating": 999}) is None
     assert parse_rating_line({"user_id": "usr_0001", "movie_id": "573a13a4f29313caabd10527", "rating": True}) is None
+
+    valid_upper = parse_rating_line(
+        {
+            "user_id": "usr_2000",
+            "movie_id": "573a13a4f29313caabd10527",
+            "rating": 5,
+        }
+    )
+    assert valid_upper is not None
+    assert valid_upper.user_id == "usr_2000"
 
     valid = parse_rating_line(
         {
