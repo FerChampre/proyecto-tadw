@@ -6,12 +6,14 @@ import asyncio
 import json
 import logging
 import re
+from pathlib import Path
 from typing import Callable
 
 import aio_pika
 
-from app.data.validation import parse_timestamp
+from app.data.validation import is_valid_user_id, parse_timestamp
 from app.engine.hybrid import HybridRecommender
+from app.engine.storage import append_online_review
 
 logger = logging.getLogger(__name__)
 
@@ -29,21 +31,20 @@ def parse_review_stored_message(raw_body: bytes) -> tuple[str, str, int, float |
     if not isinstance(payload, dict):
         raise ValueError("Payload must be a JSON object")
 
-    if payload.get("schema_version") != 1:
-        raise ValueError(f"Unsupported schema_version: {payload.get('schema_version')!r}")
+    schema_version = payload.get("schema_version")
+    if type(schema_version) is not int or schema_version != 1:
+        raise ValueError(f"Unsupported schema_version: {schema_version!r}")
 
     movie_id = payload.get("movie_id")
-    if not isinstance(movie_id, str) or not OBJECT_ID_RE.match(movie_id.strip().lower()):
+    if not isinstance(movie_id, str) or not OBJECT_ID_RE.match(movie_id):
         raise ValueError(f"Invalid movie_id: {movie_id!r}")
-    movie_id = movie_id.strip().lower()
 
     user_id = payload.get("user_id")
-    if not isinstance(user_id, str) or not user_id.strip():
+    if not is_valid_user_id(user_id):
         raise ValueError(f"Invalid user_id: {user_id!r}")
-    user_id = user_id.strip()
 
     rating = payload.get("rating")
-    if isinstance(rating, bool) or not isinstance(rating, int) or not (1 <= rating <= 5):
+    if type(rating) is not int or not (1 <= rating <= 5):
         raise ValueError(f"Invalid rating: {rating!r}")
 
     if "date" not in payload or payload["date"] is None:
@@ -64,11 +65,13 @@ class ReviewUpdatesConsumer:
         engine_provider: Callable[[], HybridRecommender | None],
         timeout_s: float = 10.0,
         max_backoff_s: float = 30.0,
+        model_dir: Path | None = None,
     ) -> None:
         self.rabbitmq_uri = rabbitmq_uri
         self.engine_provider = engine_provider
         self.timeout_s = timeout_s
         self.max_backoff_s = max_backoff_s
+        self.model_dir = model_dir
 
     async def consume_forever(self, stop_event: asyncio.Event) -> None:
         """Consume review.stored messages until stop_event is set."""
@@ -76,7 +79,7 @@ class ReviewUpdatesConsumer:
         while not stop_event.is_set():
             connection: aio_pika.abc.AbstractConnection | None = None
             try:
-                connection = await aio_pika.connect_robust(
+                connection = await aio_pika.connect(
                     self.rabbitmq_uri,
                     timeout=self.timeout_s,
                 )
@@ -113,6 +116,15 @@ class ReviewUpdatesConsumer:
                             rating=rating,
                             timestamp=ts,
                         )
+                        if updated and self.model_dir is not None:
+                            await asyncio.to_thread(
+                                append_online_review,
+                                self.model_dir,
+                                user_id,
+                                movie_id,
+                                rating,
+                                ts,
+                            )
                         await message.ack()
                         logger.debug(
                             "Processed review.stored message",

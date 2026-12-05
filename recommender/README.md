@@ -20,6 +20,7 @@ recommender/
 ├── .gitignore                    # Ignora .venv, __pycache__, .pytest_cache y archivos temporales
 ├── benchmark.py                  # Script de evaluación real sobre ~20k películas y ~61k reseñas (RMSE, tiempos, RAM y p95/p99)
 ├── app/
+│   ├── __main__.py               # Entrypoint python -m app (configura logs JSON y arranca Uvicorn en PORT)
 │   ├── main.py                   # Factory create_app() y lifespan de FastAPI (arranca/detiene el coordinador)
 │   ├── config.py                 # Settings cargados desde variables de entorno (UPPER_SNAKE_CASE)
 │   ├── logging_config.py         # Formateador JSON a stdout (campos ts, level, service, msg)
@@ -36,7 +37,7 @@ recommender/
 │   │   ├── content_model.py      # Metadata soup + TF-IDF ponderado multi-campo + Top-50 por lotes + re-ranking IMDb
 │   │   ├── collaborative_model.py# ALS explícito regularizado con sesgos (NumPy + SciPy), inferencia vectorizada y fold-in
 │   │   ├── hybrid.py             # Orquestador thread-safe en memoria (recomendaciones, similares, umbral cold start, apply_review)
-│   │   └── storage.py            # Guardado atómico (*.tmp + fsync + os.replace) y carga rápida para Warm Start
+│   │   └── storage.py            # Guardado atómico (*.tmp + fsync + os.replace), carga rápida y replay de online_reviews.ndjson
 │   └── messaging/
 │       ├── state_machine.py      # Máquina de estados (Cold Start, Warm Start, LOCAL_DEV_MODE)
 │       ├── rabbitmq.py           # Suscriptor al stream system.state (offset=first) y publicador de "indexed" con confirms
@@ -60,7 +61,7 @@ recommender/
    - **ALS explícito regularizado con sesgos (`r_hat = mu + bu + bi + pu @ qi`)** entrenado estrictamente sobre los ratings observados (`1..5`), usando NumPy + SciPy.
    - La predicción sobre todo el catálogo se resuelve con un único producto matricial BLAS (`mu + bu[u] + bi + Q @ pu[u]`) combinado con el baseline de IMDb y excluyendo las películas ya calificadas por el usuario.
    - **Cold start de usuario:** si el usuario tiene menos de `MIN_USER_RATINGS` reseñas (por defecto `5`), responde `strategy: "popular_fallback"` usando el orden de rating ponderado de IMDb (siempre excluyendo sus películas vistas).
-   - **Actualización incremental (`review.stored`):** al persistirse una nueva reseña en `catalog-api`, `recommender` actualiza de forma idempotente (por `date`) el historial del usuario, excluye inmediatamente esa película de futuras recomendaciones y recalcula su vector `(bu_u, pu_u)` con *fold-in* analítico en `< 1 ms`.
+   - **Actualización incremental (`review.stored`):** al persistirse una nueva reseña en `catalog-api`, `recommender` actualiza de forma idempotente (por `date`) el historial del usuario, persiste la actualización en `online_reviews.ndjson` para mantener la exclusión y el *fold-in* tras un *Warm Start*, y recalcula su vector `(bu_u, pu_u)` en `< 1 ms`.
 
 ---
 
@@ -72,7 +73,7 @@ cd recommender
 set LOCAL_DEV_MODE=true
 set LOCAL_DATA_DIR=..\dataset\dataset
 set MODEL_DIR=.\.local_model
-.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+.venv\Scripts\python.exe -m app
 ```
 
 ### En PowerShell
@@ -81,7 +82,7 @@ cd recommender
 $env:LOCAL_DEV_MODE="true"
 $env:LOCAL_DATA_DIR="..\dataset\dataset"
 $env:MODEL_DIR=".\.local_model"
-.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m app
 ```
 
 ### Endpoints para probar en el navegador

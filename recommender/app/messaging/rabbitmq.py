@@ -47,7 +47,7 @@ class SystemStateClient:
 
     async def consume_forever(
         self,
-        on_state: Callable[[str], Awaitable[None]],
+        on_state: Callable[[str, str | None], Awaitable[None]],
         stop_event: asyncio.Event,
     ) -> None:
         """Continuously consume system.state from offset 'first', reconnecting with backoff."""
@@ -55,7 +55,7 @@ class SystemStateClient:
         while not stop_event.is_set():
             connection: aio_pika.abc.AbstractConnection | None = None
             try:
-                connection = await aio_pika.connect_robust(
+                connection = await aio_pika.connect(
                     self.rabbitmq_uri,
                     timeout=self.timeout_s,
                 )
@@ -76,10 +76,11 @@ class SystemStateClient:
                             break
                         try:
                             data = json.loads(message.body.decode("utf-8"))
-                            if data.get("schema_version") != 1:
+                            schema_version = data.get("schema_version")
+                            if type(schema_version) is not int or schema_version != 1:
                                 logger.warning(
                                     "Ignoring system.state message with unknown schema_version",
-                                    extra={"schema_version": data.get("schema_version")},
+                                    extra={"schema_version": schema_version},
                                 )
                                 await message.ack()
                                 continue
@@ -91,7 +92,9 @@ class SystemStateClient:
                                 )
                                 await message.ack()
                                 continue
-                            await on_state(state)
+                            raw_msg_id = data.get("message_id")
+                            msg_id = raw_msg_id if isinstance(raw_msg_id, str) and raw_msg_id else None
+                            await on_state(state, msg_id)
                             await message.ack()
                         except Exception as exc:
                             logger.warning(

@@ -80,8 +80,19 @@ def configure_logging(level: str = "info", service_name: str = "recommender") ->
     root.addHandler(handler)
     root.setLevel(numeric_level)
 
+    # Redirect Uvicorn loggers to root JSON stdout handler instead of stderr plain text.
+    for uv_name in ("uvicorn", "uvicorn.error"):
+        uv_logger = logging.getLogger(uv_name)
+        uv_logger.handlers.clear()
+        uv_logger.propagate = True
+        uv_logger.setLevel(numeric_level)
+
+    uv_access = logging.getLogger("uvicorn.access")
+    uv_access.handlers.clear()
+    uv_access.propagate = True
+    uv_access.setLevel(logging.WARNING)
+
     # Reduce noise from third-party libraries while preserving warnings/errors.
-    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("aio_pika").setLevel(logging.WARNING)

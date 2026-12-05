@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 
 from app.config import Settings
@@ -26,6 +27,8 @@ class RecommenderCoordinator:
         catalog_client: CatalogClient | None = None,
         state_client: SystemStateClient | None = None,
         review_consumer: ReviewUpdatesConsumer | None = None,
+        settle_cold_s: float = 0.5,
+        settle_warm_s: float = 1.0,
     ) -> None:
         self.settings = settings
         self.catalog_client = catalog_client or CatalogClient(
@@ -44,11 +47,16 @@ class RecommenderCoordinator:
             engine_provider=lambda: self.engine,
             timeout_s=settings.rabbitmq_timeout_s,
             max_backoff_s=settings.retry_max_backoff_s,
+            model_dir=settings.model_dir,
         )
+        self.settle_cold_s = settle_cold_s
+        self.settle_warm_s = settle_warm_s
 
         self.state: str = "initializing"
         self.engine: HybridRecommender | None = None
         self._indexed_published: bool = False
+        self._seen_message_ids: set[str] = set()
+        self._last_state_ts: float = 0.0
         self._stop_event = asyncio.Event()
         self._init_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task[None]] = []
@@ -85,10 +93,22 @@ class RecommenderCoordinator:
         self._tasks.clear()
         self._activation_task = None
 
-    async def handle_state(self, new_state: str) -> None:
-        """Idempotent reaction to system.state stream messages."""
+    async def handle_state(self, new_state: str, message_id: str | None = None) -> None:
+        """Idempotent monotonic reaction to system.state stream messages."""
+        self._last_state_ts = time.monotonic()
+
+        if message_id:
+            if message_id in self._seen_message_ids:
+                return
+            self._seen_message_ids.add(message_id)
+
+        # Never regress once 'indexed' is reached (02-maquina-de-estados.md §3).
+        if self.state == "indexed":
+            return
+
         if new_state == "indexed":
             self._indexed_published = True
+
         if self.state != new_state:
             logger.info("System state updated", extra={"prev_state": self.state, "state": new_state})
         self.state = new_state
@@ -97,38 +117,89 @@ class RecommenderCoordinator:
             if self._activation_task is None or self._activation_task.done():
                 self._activation_task = asyncio.create_task(self._ensure_ready_and_publish())
 
+    async def _wait_stream_settle(self) -> None:
+        """Resettable debounce so Warm Start replay sees tail 'indexed' before publishing."""
+        while not self._stop_event.is_set() and self.state != "indexed":
+            target = (
+                self.settle_warm_s
+                if has_valid_model(self.settings.model_dir)
+                else self.settle_cold_s
+            )
+            elapsed = time.monotonic() - self._last_state_ts
+            remaining = target - elapsed
+            if remaining <= 0:
+                return
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=remaining)
+                return
+            except asyncio.TimeoutError:
+                continue
+
     async def _ensure_ready_and_publish(self) -> None:
-        """Wait briefly for stream replay to settle, load/train model, then publish indexed if needed."""
-        # Allow stream replay from 'first' to reach the tail message ('indexed' on Warm Start).
-        await asyncio.sleep(0.3)
+        """Wait for stream replay settle, load/train model with backoff, and publish indexed."""
+        await self._wait_stream_settle()
         if self._stop_event.is_set():
             return
+        if self.state not in {"curation_finished", "indexed"}:
+            return
 
-        async with self._init_lock:
-            if self.engine is None:
-                if has_valid_model(self.settings.model_dir):
-                    self.engine = await asyncio.to_thread(
-                        load_model,
-                        self.settings.model_dir,
-                        self.settings.min_user_ratings,
-                        self.settings.hybrid_collab_weight,
-                    )
-                else:
-                    dataset = await self.catalog_client.fetch_dataset(stop_event=self._stop_event)
-                    engine = await asyncio.to_thread(HybridRecommender.fit, dataset, self.settings)
-                    await asyncio.to_thread(save_model, engine, self.settings.model_dir)
-                    self.engine = engine
+        backoff = 1.0
+        while not self._stop_event.is_set():
+            try:
+                async with self._init_lock:
+                    if self.state not in {"curation_finished", "indexed"}:
+                        return
 
-            if self.state == "curation_finished" and not self._indexed_published:
-                await self.state_client.publish_indexed_with_retry(self._stop_event)
-                self._indexed_published = True
-                self.state = "indexed"
+                    if self.engine is None:
+                        if has_valid_model(self.settings.model_dir):
+                            try:
+                                self.engine = await asyncio.to_thread(
+                                    load_model,
+                                    self.settings.model_dir,
+                                    self.settings.min_user_ratings,
+                                    self.settings.hybrid_collab_weight,
+                                )
+                            except Exception as exc:
+                                logger.error(
+                                    "Persisted model is corrupt, falling back to full training",
+                                    extra={"model_dir": str(self.settings.model_dir), "error": str(exc)},
+                                )
 
-            if self.settings.enable_review_consumer and not self._review_started and not self.settings.local_dev_mode:
-                self._review_started = True
-                self._tasks.append(
-                    asyncio.create_task(self.review_consumer.consume_forever(self._stop_event))
+                        if self.engine is None:
+                            dataset = await self.catalog_client.fetch_dataset(stop_event=self._stop_event)
+                            if not dataset.movies:
+                                raise RuntimeError("Catalog export returned zero movies")
+                            engine = await asyncio.to_thread(HybridRecommender.fit, dataset, self.settings)
+                            await asyncio.to_thread(save_model, engine, self.settings.model_dir)
+                            self.engine = engine
+
+                    if self.state == "curation_finished" and not self._indexed_published:
+                        await self.state_client.publish_indexed_with_retry(self._stop_event)
+                        self._indexed_published = True
+                        self.state = "indexed"
+
+                    if (
+                        self.settings.enable_review_consumer
+                        and not self._review_started
+                        and not self.settings.local_dev_mode
+                    ):
+                        self._review_started = True
+                        self._tasks.append(
+                            asyncio.create_task(self.review_consumer.consume_forever(self._stop_event))
+                        )
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.error(
+                    "Recommender activation failed, retrying with backoff",
+                    extra={"backoff_s": backoff, "error": str(exc)},
                 )
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                except asyncio.TimeoutError:
+                    pass
+                backoff = min(self.settings.retry_max_backoff_s, backoff * 2.0)
 
     def _resolve_local_data_dir(self) -> Path:
         if self.settings.local_data_dir is not None:
@@ -144,13 +215,19 @@ class RecommenderCoordinator:
         """Standalone local mode: load persisted model or train from LOCAL_DATA_DIR."""
         async with self._init_lock:
             if has_valid_model(self.settings.model_dir):
-                self.engine = await asyncio.to_thread(
-                    load_model,
-                    self.settings.model_dir,
-                    self.settings.min_user_ratings,
-                    self.settings.hybrid_collab_weight,
-                )
-            else:
+                try:
+                    self.engine = await asyncio.to_thread(
+                        load_model,
+                        self.settings.model_dir,
+                        self.settings.min_user_ratings,
+                        self.settings.hybrid_collab_weight,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "Persisted model is corrupt in LOCAL_DEV_MODE, rebuilding",
+                        extra={"error": str(exc)},
+                    )
+            if self.engine is None:
                 data_dir = self._resolve_local_data_dir()
                 dataset = await asyncio.to_thread(load_local_dataset, data_dir)
                 engine = await asyncio.to_thread(HybridRecommender.fit, dataset, self.settings)

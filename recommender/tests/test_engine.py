@@ -7,7 +7,13 @@ from pathlib import Path
 from app.config import Settings
 from app.data.validation import DatasetBundle, MovieRecord, RatingRecord
 from app.engine.hybrid import HybridRecommender
-from app.engine.storage import has_valid_model, load_model, save_model
+from app.engine.storage import (
+    ONLINE_REVIEWS_FILE,
+    append_online_review,
+    has_valid_model,
+    load_model,
+    save_model,
+)
 
 
 def _make_movie(idx: int, genres: tuple[str, ...], director: str, plot: str, rating: float, votes: int) -> MovieRecord:
@@ -98,3 +104,18 @@ def test_hybrid_recommendations_similar_persistence_and_fold_in(tmp_path: Path) 
     strat2_after, recs2_after = loaded.recommend_for_user("usr_0002", limit=10)
     assert strat2_after == "personalized"
     assert {mid for mid, _ in recs2_after} == {f"{4:024x}", f"{5:024x}", f"{7:024x}"}
+
+    # 6. Persisted online reviews survive Warm Start load_model()
+    append_online_review(tmp_path, "usr_0002", f"{1:024x}", 5, 1700000100.0)
+    append_online_review(tmp_path, "usr_0002", f"{2:024x}", 5, 1700000200.0)
+    append_online_review(tmp_path, "usr_0002", f"{3:024x}", 4, 1700000300.0)
+    assert (tmp_path / ONLINE_REVIEWS_FILE).is_file()
+
+    warm_reloaded = load_model(tmp_path, min_user_ratings=5)
+    strat2_warm, recs2_warm = warm_reloaded.recommend_for_user("usr_0002", limit=10)
+    assert strat2_warm == "personalized"
+    assert {mid for mid, _ in recs2_warm} == {f"{4:024x}", f"{5:024x}", f"{7:024x}"}
+
+    # Full save_model supersedes and clears stale online_reviews.ndjson
+    save_model(warm_reloaded, tmp_path)
+    assert not (tmp_path / ONLINE_REVIEWS_FILE).exists()

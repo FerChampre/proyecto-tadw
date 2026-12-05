@@ -257,6 +257,14 @@ def parse_movie_line(raw: Any) -> MovieRecord | None:
     )
 
 
+def is_valid_user_id(value: Any) -> bool:
+    """Return True if value matches usr_0001..usr_2000 per 01-modelo-canonico.md §2.2."""
+    if not isinstance(value, str) or not USER_ID_RE.match(value):
+        return False
+    num = int(value[4:])
+    return 1 <= num <= 2000
+
+
 def parse_rating_line(raw: Any) -> RatingRecord | None:
     """Validate a rating JSON object; returns None if user, movie_id, or rating is invalid."""
     if not isinstance(raw, dict):
@@ -266,7 +274,7 @@ def parse_rating_line(raw: Any) -> RatingRecord | None:
     if not isinstance(user_raw, str):
         return None
     user_id = user_raw.strip()
-    if not user_id or user_id == "usr_0000" or not USER_ID_RE.match(user_id):
+    if not is_valid_user_id(user_id):
         return None
 
     movie_id = extract_object_id(raw.get("movie_id"))

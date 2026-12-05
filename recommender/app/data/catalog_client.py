@@ -9,12 +9,7 @@ from typing import Any
 
 import httpx
 
-from app.data.validation import (
-    DatasetBundle,
-    MovieRecord,
-    RatingRecord,
-    assemble_dataset,
-)
+from app.data.validation import DatasetBundle, assemble_dataset
 
 logger = logging.getLogger(__name__)
 
