@@ -1,0 +1,351 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"dcic-flix26/llm-adapter/internal/inference"
+	"dcic-flix26/llm-adapter/internal/logging"
+	"dcic-flix26/llm-adapter/internal/provider"
+)
+
+// capture es un proveedor que guarda lo que recibe y responde con fake.
+type capture struct {
+	mu       sync.Mutex
+	received []provider.Item
+	err      error
+	panics   bool
+}
+
+func (c *capture) Infer(ctx context.Context, items []provider.Item) ([]provider.Output, error) {
+	c.mu.Lock()
+	c.received = append(c.received, items...)
+	c.mu.Unlock()
+	if c.panics {
+		panic("bug")
+	}
+	if c.err != nil {
+		return nil, c.err
+	}
+	return provider.Fake{}.Infer(ctx, items)
+}
+
+// got devuelve una copia de lo recibido, con el lock tomado.
+func (c *capture) got() []provider.Item {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]provider.Item(nil), c.received...)
+}
+
+type env struct {
+	server *httptest.Server
+	logs   *syncWriter
+}
+
+func newEnv(t *testing.T, p provider.Provider, batchSize int) env {
+	t.Helper()
+	logs := &syncWriter{}
+	logger := logging.NewWithLevel(logs, slog.LevelInfo)
+	service := inference.New(p, 5, 2, 2*time.Second, logger)
+	server := httptest.NewServer(NewRouter(service, batchSize, logger))
+	t.Cleanup(server.Close)
+	return env{server: server, logs: logs}
+}
+
+type syncWriter struct {
+	mu sync.Mutex
+	w  bytes.Buffer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+func (s *syncWriter) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.String()
+}
+
+func (e env) post(t *testing.T, body string) (*http.Response, map[string]any) {
+	t.Helper()
+	resp, err := http.Post(e.server.URL+"/v1/rating-inference", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("respuesta que no es JSON: %v", err)
+	}
+	return resp, payload
+}
+
+func requestBody(n int, text string) string {
+	items := make([]map[string]string, n)
+	for i := range items {
+		items[i] = map[string]string{"id": fmt.Sprintf("r%d", i), "text": text}
+	}
+	body, _ := json.Marshal(map[string]any{"items": items})
+	return string(body)
+}
+
+func errorField(t *testing.T, payload map[string]any) (code, field string) {
+	t.Helper()
+	body, ok := payload["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("sin el formato de 03 §4.1: %v", payload)
+	}
+	details, _ := body["details"].(map[string]any)
+	field, _ = details["field"].(string)
+	code, _ = body["code"].(string)
+	if msg, _ := body["message"].(string); msg == "" {
+		t.Fatalf("error sin message: %v", payload)
+	}
+	return code, field
+}
+
+func TestS4_HealthNoConsultaAlModelo(t *testing.T) {
+	p := &capture{}
+	e := newEnv(t, p, 20)
+	resp, err := http.Get(e.server.URL + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]string
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != 200 || body["status"] != "ok" || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("status %d, body %v", resp.StatusCode, body)
+	}
+	if len(p.got()) != 0 {
+		t.Fatal("/health llamó al modelo")
+	}
+}
+
+func TestRutaDesconocidaEs404ConFormato(t *testing.T) {
+	e := newEnv(t, &capture{}, 20)
+	for _, path := range []string{"/nada", "/v1/rating-inference"} { // el GET no existe
+		resp, err := http.Get(e.server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		if code, _ := errorField(t, payload); resp.StatusCode != 404 || code != "not_found" {
+			t.Fatalf("%s: %d %v", path, resp.StatusCode, payload)
+		}
+	}
+}
+
+func TestI1_RespuestaCompletaEnOrden(t *testing.T) {
+	e := newEnv(t, &capture{}, 20)
+	resp, payload := e.post(t, requestBody(12, "Buena"))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d: %v", resp.StatusCode, payload)
+	}
+	items := payload["items"].([]any)
+	if len(items) != 12 {
+		t.Fatalf("%d ítems", len(items))
+	}
+	for i, raw := range items {
+		item := raw.(map[string]any)
+		if item["id"] != fmt.Sprintf("r%d", i) || item["error"] != nil {
+			t.Fatalf("posición %d: %v", i, item)
+		}
+		if rating := int(item["rating"].(float64)); rating != provider.FakeRating(item["id"].(string)) {
+			t.Fatalf("posición %d: rating %d", i, rating)
+		}
+	}
+}
+
+func TestItemInvalidoTieneLosCuatroCampos(t *testing.T) {
+	e := newEnv(t, &capture{err: fmt.Errorf("%w: no es JSON", provider.ErrUnreadable)}, 20)
+	resp, payload := e.post(t, requestBody(2, "Buena"))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	item := payload["items"].([]any)[0].(map[string]any)
+	for _, key := range []string{"id", "rating", "justification", "error"} {
+		if _, ok := item[key]; !ok {
+			t.Fatalf("falta %s: %v", key, item)
+		}
+	}
+	if item["rating"] != nil || item["justification"] != nil || item["error"] != "invalid_output" {
+		t.Fatalf("got %v", item)
+	}
+}
+
+func TestI12_PedidoInvalido(t *testing.T) {
+	cases := []struct {
+		name, body, field string
+	}{
+		{"no es JSON", `{"items": [`, "body"},
+		{"no es objeto", `[1, 2]`, "body"},
+		{"null", `null`, "body"},
+		{"datos de más después del JSON", `{"items": []} {}`, "body"},
+		{"sin items", `{"otra": 1}`, "items"},
+		{"items null", `{"items": null}`, "items"},
+		{"items no es lista", `{"items": {"id": "a"}}`, "items"},
+		{"items vacía", `{"items": []}`, "items"},
+		{"más que LLM_BATCH_SIZE", requestBody(21, "Buena"), "items"},
+		{"ítem que no es objeto", `{"items": ["hola"]}`, "items[0]"},
+		{"sin id", `{"items": [{"text": "Buena"}]}`, "items[0].id"},
+		{"id vacío", `{"items": [{"id": "  ", "text": "Buena"}]}`, "items[0].id"},
+		{"id numérico", `{"items": [{"id": 3, "text": "Buena"}]}`, "items[0].id"},
+		{"sin text", `{"items": [{"id": "a"}]}`, "items[0].text"},
+		{"text vacío", `{"items": [{"id": "a", "text": ""}]}`, "items[0].text"},
+		{"text solo espacios", `{"items": [{"id": "a", "text": " \n\t "}]}`, "items[0].text"},
+		{"text no es string", `{"items": [{"id": "a", "text": 5}]}`, "items[0].text"},
+		{"id repetido", `{"items": [{"id": "a", "text": "x"}, {"id": "b", "text": "y"}, {"id": "a", "text": "z"}]}`, "items[2].id"},
+	}
+	p := &capture{}
+	e := newEnv(t, p, 20)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, payload := e.post(t, tc.body)
+			code, field := errorField(t, payload)
+			if resp.StatusCode != 400 || code != "invalid_request" || field != tc.field {
+				t.Fatalf("status %d, code %s, field %q (want %q)", resp.StatusCode, code, field, tc.field)
+			}
+		})
+	}
+	if len(p.got()) != 0 {
+		t.Fatal("un pedido inválido llegó al modelo")
+	}
+}
+
+func TestCuerpoDemasiadoGrande(t *testing.T) {
+	e := newEnv(t, &capture{}, 20)
+	resp, payload := e.post(t, requestBody(1, strings.Repeat("a", maxBodyBytes)))
+	if code, field := errorField(t, payload); resp.StatusCode != 400 || code != "invalid_request" || field != "body" {
+		t.Fatalf("status %d, %v", resp.StatusCode, payload)
+	}
+}
+
+func TestCamposDeMasSeIgnoran(t *testing.T) {
+	e := newEnv(t, &capture{}, 20)
+	resp, payload := e.post(t, `{"items": [{"id": "a", "text": "x", "rating": 3}], "extra": true}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d: %v", resp.StatusCode, payload)
+	}
+}
+
+func TestI13_TextoLargoSeRecortaA2000(t *testing.T) {
+	p := &capture{}
+	e := newEnv(t, p, 20)
+	resp, _ := e.post(t, requestBody(1, strings.Repeat("é", 5000)))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if n := utf8.RuneCountInString(p.got()[0].Text); n != MaxTextRunes {
+		t.Fatalf("el modelo recibió %d runas, want %d", n, MaxTextRunes)
+	}
+}
+
+func TestI14_LimiteDelLoteConfigurable(t *testing.T) {
+	e := newEnv(t, &capture{}, 5)
+	if resp, _ := e.post(t, requestBody(5, "x")); resp.StatusCode != 200 {
+		t.Fatalf("5 ítems: status %d", resp.StatusCode)
+	}
+	if resp, _ := e.post(t, requestBody(6, "x")); resp.StatusCode != 400 {
+		t.Fatalf("6 ítems: status %d", resp.StatusCode)
+	}
+}
+
+func TestNoDisponibleEs503ConRetryAfter(t *testing.T) {
+	e := newEnv(t, &capture{err: fmt.Errorf("%w: timeout", provider.ErrUnavailable)}, 20)
+	resp, payload := e.post(t, requestBody(3, "x"))
+	if code, _ := errorField(t, payload); resp.StatusCode != 503 || code != "dependency_unavailable" {
+		t.Fatalf("status %d, %v", resp.StatusCode, payload)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Fatal("503 sin Retry-After")
+	}
+	if !strings.Contains(e.logs.String(), `"level":"warn"`) {
+		t.Fatalf("503 sin log warn: %s", e.logs.String())
+	}
+}
+
+func TestI11_ErrorDeConfiguracionEs500(t *testing.T) {
+	e := newEnv(t, &capture{err: fmt.Errorf("%w: status 404", provider.ErrConfig)}, 20)
+	resp, payload := e.post(t, requestBody(1, "x"))
+	if code, _ := errorField(t, payload); resp.StatusCode != 500 || code != "internal_error" {
+		t.Fatalf("status %d, %v", resp.StatusCode, payload)
+	}
+	if !strings.Contains(e.logs.String(), `"level":"error"`) {
+		t.Fatalf("500 sin log error: %s", e.logs.String())
+	}
+}
+
+func TestPanicEs500(t *testing.T) {
+	e := newEnv(t, &capture{panics: true}, 20)
+	resp, payload := e.post(t, requestBody(1, "x"))
+	if code, _ := errorField(t, payload); resp.StatusCode != 500 || code != "internal_error" {
+		t.Fatalf("status %d, %v", resp.StatusCode, payload)
+	}
+}
+
+func TestS3_OllamaCaido(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+	e := newEnv(t, provider.NewOpenAI("http://"+addr+"/v1", "m", 2), 20)
+
+	health, err := http.Get(e.server.URL + "/health")
+	if err != nil || health.StatusCode != 200 {
+		t.Fatalf("/health: %v %v", health, err)
+	}
+	health.Body.Close()
+	resp, payload := e.post(t, requestBody(3, "x"))
+	if code, _ := errorField(t, payload); resp.StatusCode != 503 || code != "dependency_unavailable" {
+		t.Fatalf("status %d, %v", resp.StatusCode, payload)
+	}
+}
+
+func TestLogsPorPedidoSinTextos(t *testing.T) {
+	const secret = "TEXTO-SECRETO-DE-LA-RESEÑA"
+	e := newEnv(t, &capture{}, 20)
+	e.post(t, requestBody(7, secret))
+	e.post(t, requestBody(30, secret)) // inválido
+	unreadable := newEnv(t, &capture{err: fmt.Errorf("%w", provider.ErrUnreadable)}, 20)
+	unreadable.post(t, requestBody(2, secret))
+
+	all := e.logs.String() + unreadable.logs.String()
+	if strings.Contains(all, secret) {
+		t.Fatalf("los logs incluyen el texto: %s", all)
+	}
+	var entry map[string]any
+	line := strings.SplitN(strings.TrimSpace(e.logs.String()), "\n", 2)[0]
+	if err := json.Unmarshal([]byte(line), &entry); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"ts", "level", "service", "msg", "items", "calls", "invalid", "truncated", "duration_ms"} {
+		if _, ok := entry[key]; !ok {
+			t.Fatalf("log por pedido sin %s: %v", key, entry)
+		}
+	}
+	if entry["items"].(float64) != 7 || entry["calls"].(float64) != 2 {
+		t.Fatalf("log %v", entry)
+	}
+	if !strings.Contains(unreadable.logs.String(), "ilegible") {
+		t.Fatalf("respuesta ilegible sin warn: %s", unreadable.logs.String())
+	}
+}

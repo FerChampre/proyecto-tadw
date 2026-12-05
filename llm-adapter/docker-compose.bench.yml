@@ -1,0 +1,33 @@
+# Benchmark del llm-adapter (plan §5). Se usa junto al compose principal, desde la
+# raíz del repo (las rutas son relativas al primer archivo):
+#
+#   docker compose -f docker-compose.yml -f llm-adapter/docker-compose.bench.yml \
+#     run --rm bench -sample rated -n 200
+#
+# Por defecto simula la "computadora normal" de la spec (A10): ollama con 4 núcleos
+# (8 hilos) y 4 GB de RAM. En la máquina del equipo, los CPU 0-7 son los núcleos 0-3
+# con sus dos hilos (lscpu -e). Para medir sin límites (R1):
+#   BENCH_CPUSET=0-15 BENCH_MEM=16g docker compose ...
+services:
+  ollama:
+    cpuset: ${BENCH_CPUSET:-0-7}
+    mem_limit: ${BENCH_MEM:-4g}
+
+  bench:
+    image: golang:1.24-alpine
+    working_dir: /src
+    entrypoint: ["go", "run", "./cmd/bench"]
+    environment:
+      CGO_ENABLED: "0"
+      GOFLAGS: -buildvcs=false
+    volumes:
+      - ./llm-adapter:/src:ro
+      - ./dataset/dataset/reviews.json.gz:/data/reviews.json.gz:ro
+      - bench_gocache:/root/.cache
+    depends_on:
+      llm-adapter:
+        condition: service_healthy
+    networks: [app_net]
+
+volumes:
+  bench_gocache:
