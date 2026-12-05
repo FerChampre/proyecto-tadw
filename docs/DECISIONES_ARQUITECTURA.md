@@ -26,8 +26,8 @@ Regla general: **se separa por propiedad de los datos y por patrón de carga, no
 
 ## IA en la curación
 
-- **`llm-adapter` es un servicio aparte.** En el chat se había recomendado unir la parte de IA al sanitizador; quedó separado como el único componente que conoce el LLM, así que cambiar de modelo o de proveedor es cambiar variables de entorno de un solo servicio. `LLM_PROVIDER=fake` da respuestas deterministas sin LLM, para desarrollo y tests; `openai_compatible` cubre tanto Ollama como una API externa ([contratos/05-apis.md](contratos/05-apis.md) §5).
-- **Se conservó la idea de usar el LLM "como función"**, no como agente con MCP: el sanitizador manda lotes de 1 a 20 reseñas y recibe una salida estructurada `{rating, justification}`. El adaptador valida (`rating` entero de 1 a 5, `justification` en español de hasta 300 caracteres) y marca con `error: "invalid_output"` lo que no cumple. No decide nada sobre los datos: el sanitizador lee cada resultado, decide qué hacer y es el que escribe en Mongo. Los motivos: integridad, auditoría completa por construcción, reproducibilidad del cold start, y que la rúbrica penaliza las dependencias superfluas.
+- **`llm-adapter` es un servicio aparte.** En el chat se había recomendado unir la parte de IA al sanitizador; quedó separado como el único componente que conoce el LLM, así que cambiar de modelo o de proveedor es cambiar variables de entorno de un solo servicio. Se usa **solo un modelo local** servido por Ollama dentro del compose, sin API keys ni salida a internet. `LLM_PROVIDER=fake` da respuestas deterministas sin LLM, para desarrollo y tests ([contratos/05-apis.md](contratos/05-apis.md) §5).
+- **Se conservó la idea de usar el LLM "como función"**, no como agente con MCP: el sanitizador manda lotes de `LLM_BATCH_SIZE` reseñas (una sola variable en el compose, compartida con el adaptador) y recibe una salida estructurada `{rating, justification}`. El adaptador valida (`rating` entero de 1 a 5, `justification` no vacía; la pide en español y la recorta a 300 caracteres) y marca con `error: "invalid_output"` lo que no cumple. No decide nada sobre los datos: el sanitizador lee cada resultado, decide qué hacer y es el que escribe en Mongo. Los motivos: integridad, auditoría completa por construcción, reproducibilidad del cold start, y que la rúbrica penaliza las dependencias superfluas.
 - Si el adaptador no puede resolver una reseña, el sanitizador la elimina: hace un solo intento por reseña. Si el adaptador no responde, en cambio, reintenta con backoff sin límite ([contratos/06-reglas-de-curacion.md](contratos/06-reglas-de-curacion.md) §3).
 - Si se usan tools, deben ser **de dominio y acotadas**, no genéricas (`find`/`update` libres). No usar el MCP oficial de Mongo dentro del sistema; sirve solo como herramienta de desarrollo.
 - Las funciones LLM opcionales (traducción y chat cinéfilo, RF-LLM) se agregan, si se hacen, como endpoints nuevos de `llm-adapter` que llama el `backend`. Si el chat necesita datos del catálogo, los pide a `catalog-api` y `recommender`, nunca directo a Mongo.
@@ -87,10 +87,10 @@ Durante el cold start, `catalog-api` sirve datos sucios, porque el enunciado exi
 | `frontend_net` | `frontend`, `backend` | No: Docker no permite publicar puertos desde una red interna. |
 | `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `sanitizer`, `llm-adapter`, `rabbitmq` | Sí |
 | `data_net` | `mongo`, `catalog-api`, `sanitizer`, `auditor` | Sí |
-| `egress_net` | `llm-adapter` (y el contenedor del LLM local, si lo hay) | No: es la única red con salida a internet. |
+| `llm_net` | `llm-adapter`, `ollama` | Sí |
 
 - El `frontend` solo está en `frontend_net`, así que no puede resolver `mongo` ni conectarse (requisito obligatorio del enunciado).
-- La salida a internet la necesita `llm-adapter` (si el LLM es una API externa), no el sanitizador, que solo habla con el adaptador por `app_net`.
+- Ningún servicio necesita salida a internet mientras corre: el modelo es local y se descarga durante el build. `ollama` está solo en `llm_net`, interna, y únicamente `llm-adapter` llega a él.
 
 ## Decisiones cerradas en los contratos
 
@@ -119,5 +119,5 @@ Durante el cold start, `catalog-api` sirve datos sucios, porque el enunciado exi
 - El estado vive en el stream `system.state` de RabbitMQ, no en una colección `system_state` de Mongo.
 - `llm-adapter` quedó como servicio aparte; en el chat se recomendaba unirlo al sanitizador.
 - Las APIs son HTTP con JSON, no GraphQL. La idea del esquema "nullable salvo la identidad" se mantiene como "`null` antes que error".
-- La salida a internet la tiene `llm-adapter` (en `egress_net`), no el sanitizador.
+- El LLM es local (Ollama en `llm_net`); no hay proveedores remotos ni red con salida a internet para el LLM.
 - Se usan los nombres técnicos de [contratos/03-convenciones.md](contratos/03-convenciones.md) §1 (`ms_backend` → `backend`, `ms_Sanitizador` → `sanitizer`, `IA_sanitizador` → `llm-adapter`, etc.) en vez de los del chat.
