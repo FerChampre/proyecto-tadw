@@ -1,0 +1,27 @@
+# Provisorio (ver Dockerfile). ${BACKEND_URL} lo reemplaza la imagen oficial de nginx al arrancar.
+server {
+    # Solo IPv4: el compose publica 8080:8000 por IPv4. Para probar desde adentro del
+    # contenedor, usar 127.0.0.1 (localhost puede resolver a ::1).
+    listen 8000;
+
+    # DNS de Docker: el backend se resuelve en cada pedido y no al arrancar, así nginx
+    # levanta aunque el backend todavía no esté listo.
+    resolver 127.0.0.11 valid=10s;
+
+    location = /health {
+        default_type application/json;
+        return 200 '{"status": "ok"}';
+    }
+
+    # Sin URI después del host, proxy_pass reenvía la ruta tal cual: /api/movies llega
+    # al backend como /api/movies (03 §4).
+    location /api/ {
+        set $backend ${BACKEND_URL};
+        proxy_pass $backend;
+    }
+
+    location / {
+        root /usr/share/nginx/html;
+        try_files $uri /index.html;
+    }
+}

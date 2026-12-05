@@ -1,0 +1,68 @@
+{
+  "users": [
+    {
+      "name": "app",
+      "password_hash": "XGb6zEOhZwQe8mhXFDcSNmcGawxkETqrrwJoes5YM8erhTyU",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    }
+  ],
+  "vhosts": [
+    { "name": "/" }
+  ],
+  "permissions": [
+    { "user": "app", "vhost": "/", "configure": ".*", "write": ".*", "read": ".*" }
+  ],
+  "exchanges": [
+    { "name": "reviews", "vhost": "/", "type": "topic", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "curation", "vhost": "/", "type": "topic", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "dlx", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {} }
+  ],
+  "queues": [
+    {
+      "name": "system.state", "vhost": "/", "durable": true, "auto_delete": false,
+      "arguments": { "x-queue-type": "stream" }
+    },
+    {
+      "name": "catalog-api.review-ingest", "vhost": "/", "durable": true, "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum", "x-delivery-limit": 5,
+        "x-dead-letter-exchange": "dlx", "x-dead-letter-routing-key": "catalog-api.review-ingest"
+      }
+    },
+    {
+      "name": "recommender.review-updates", "vhost": "/", "durable": true, "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum", "x-delivery-limit": 5,
+        "x-dead-letter-exchange": "dlx", "x-dead-letter-routing-key": "recommender.review-updates"
+      }
+    },
+    {
+      "name": "auditor.curation-changes", "vhost": "/", "durable": true, "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum", "x-delivery-limit": 5,
+        "x-dead-letter-exchange": "dlx", "x-dead-letter-routing-key": "auditor.curation-changes"
+      }
+    },
+    {
+      "name": "catalog-api.review-ingest.dlq", "vhost": "/", "durable": true, "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum" }
+    },
+    {
+      "name": "recommender.review-updates.dlq", "vhost": "/", "durable": true, "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum" }
+    },
+    {
+      "name": "auditor.curation-changes.dlq", "vhost": "/", "durable": true, "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum" }
+    }
+  ],
+  "bindings": [
+    { "source": "reviews", "vhost": "/", "destination": "catalog-api.review-ingest", "destination_type": "queue", "routing_key": "review.submitted", "arguments": {} },
+    { "source": "reviews", "vhost": "/", "destination": "recommender.review-updates", "destination_type": "queue", "routing_key": "review.stored", "arguments": {} },
+    { "source": "curation", "vhost": "/", "destination": "auditor.curation-changes", "destination_type": "queue", "routing_key": "curation.change_applied", "arguments": {} },
+    { "source": "dlx", "vhost": "/", "destination": "catalog-api.review-ingest.dlq", "destination_type": "queue", "routing_key": "catalog-api.review-ingest", "arguments": {} },
+    { "source": "dlx", "vhost": "/", "destination": "recommender.review-updates.dlq", "destination_type": "queue", "routing_key": "recommender.review-updates", "arguments": {} },
+    { "source": "dlx", "vhost": "/", "destination": "auditor.curation-changes.dlq", "destination_type": "queue", "routing_key": "auditor.curation-changes", "arguments": {} }
+  ]
+}
