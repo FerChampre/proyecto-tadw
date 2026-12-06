@@ -1,9 +1,22 @@
-# PROVISORIO: reemplazar por la implementación real de backend.
-#
-# Gateway/BFF: única entrada del frontend, publica review.submitted y expone /api (05 §1).
-# Mientras tanto cumple el contrato mínimo de todo servicio HTTP (03-convenciones.md §4):
-# escucha en el puerto 8000 y responde GET /health con 200 {"status": "ok"}.
-# Cualquier otra ruta responde 404.
-FROM busybox:1.37
-RUN mkdir -p /www && printf '{"status": "ok"}' > /www/health
-CMD ["httpd", "-f", "-v", "-p", "8000", "-h", "/www"]
+FROM golang:1.24-alpine AS builder
+
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/backend ./cmd/backend
+
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates
+
+COPY --from=builder /out/backend /usr/local/bin/backend
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["/usr/local/bin/backend", "-healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/backend"]
