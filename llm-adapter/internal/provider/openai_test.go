@@ -110,7 +110,7 @@ func TestPedidoAlModelo(t *testing.T) {
 		t.Fatal("el modelo no debe ver los ids")
 	}
 	schema := string(req.ResponseFormat.JSONSchema.Schema)
-	for _, want := range []string{`"required":["1","2"]`, `"enum":[1,2,3,4,5]`, `"maxLength":80`} {
+	for _, want := range []string{`"required":["1","2"]`, `"enum":[1,2,3,4,5]`, `"maxLength":120`} {
 		if !strings.Contains(schema, want) {
 			t.Fatalf("esquema sin %s: %s", want, schema)
 		}

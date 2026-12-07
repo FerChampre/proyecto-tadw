@@ -71,7 +71,8 @@ func (h *handler) ratingInference(w http.ResponseWriter, r *http.Request) {
 
 	results, stats, err := h.inferer.Infer(r.Context(), items)
 	attrs := []any{
-		"items", len(items), "calls", stats.Calls, "invalid", stats.Invalid,
+		"items", len(items), "calls", stats.Calls, "remote_calls", stats.RemoteCalls,
+		"local_items", stats.LocalItems, "invalid", stats.Invalid,
 		"truncated", stats.Truncated, "unreadable", stats.Unreadable,
 		"duration_ms", time.Since(start).Milliseconds(),
 	}

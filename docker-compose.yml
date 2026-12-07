@@ -175,12 +175,22 @@ services:
       # hasta unas 12; para más, subir también OLLAMA_CONTEXT_LENGTH (ollama/Dockerfile).
       LLM_ITEMS_PER_CALL: ${LLM_ITEMS_PER_CALL:-5}
       LLM_MAX_CONCURRENCY: *llm-slots
+      # Modelo remoto: /v1/rating-inference llama primero a Gemini y usa ollama de
+      # respaldo. Sin key (SANITIZER_GEMINI_API_KEY en .env) queda apagado y todo va a
+      # ollama. Plan gratuito: 500 pedidos por día y 15 por minuto; el adaptador manda
+      # un pedido a Gemini por pedido que recibe, y los límites evitan gastar pedidos
+      # en 429. /v1/translate y el calentamiento nunca lo usan.
+      LLM_REMOTE_API_KEY: ${SANITIZER_GEMINI_API_KEY:-}
+      LLM_REMOTE_MODEL: ${LLM_REMOTE_MODEL:-gemini-3.5-flash-lite}
+      LLM_REMOTE_DAILY_LIMIT: "500"
+      LLM_REMOTE_RPM: "15"
     # service_started y no service_healthy: el adaptador tolera que ollama no esté
     # listo (responde 503 y el sanitizer reintenta).
     depends_on:
       ollama:
         condition: service_started
-    networks: [app_net, llm_net]
+    # egress_net: salida a internet, solo para llegar a la API de Gemini.
+    networks: [app_net, llm_net, egress_net]
 
   # Servidor del modelo local. Sin puertos en el host y sin salida a internet: el
   # modelo se descarga durante el build (ollama/Dockerfile).
@@ -248,9 +258,12 @@ networks:
     internal: true
   data_net:
     internal: true
-  # Solo llm-adapter y ollama. Nadie necesita salida a internet (03 §8).
+  # Solo llm-adapter y ollama. Ollama no necesita salida a internet (03 §8).
   llm_net:
     internal: true
+  # Salida a internet, no interna. Solo la usa llm-adapter, para llamar a la API de
+  # Gemini (generativelanguage.googleapis.com); las redes internas no tienen salida.
+  egress_net: {}
 
 # --- Volúmenes (02 §10) ---------------------------------------------------------
 

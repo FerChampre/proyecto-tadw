@@ -28,6 +28,12 @@ const (
 	defaultItemsPerCall     = 5
 	defaultMaxConcurrency   = 4
 	defaultRetryMaxBackoffS = 30
+
+	defaultRemoteModel      = "gemini-3.5-flash-lite"
+	defaultRemoteBaseURL    = "https://generativelanguage.googleapis.com/v1beta"
+	defaultRemoteTimeoutS   = 20
+	defaultRemoteDailyLimit = 500
+	defaultRemoteRPM        = 15
 )
 
 // Config es la configuración ya validada.
@@ -41,6 +47,21 @@ type Config struct {
 	ItemsPerCall     int
 	MaxConcurrency   int
 	RetryMaxBackoff  time.Duration
+
+	// Modelo remoto (Gemini) que se llama primero; el local queda de respaldo. Está
+	// apagado si RemoteAPIKey está vacía o si Provider es fake: ver RemoteEnabled.
+	RemoteAPIKey     string
+	RemoteModel      string
+	RemoteBaseURL    string
+	RemoteTimeout    time.Duration
+	RemoteDailyLimit int
+	RemoteRPM        int
+}
+
+// RemoteEnabled dice si hay que usar el modelo remoto: solo con el proveedor real y
+// con una key.
+func (c Config) RemoteEnabled() bool {
+	return c.Provider == ProviderOpenAI && c.RemoteAPIKey != ""
 }
 
 // Load lee la configuración de las variables de entorno del proceso.
@@ -101,6 +122,34 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 	cfg.RetryMaxBackoff = time.Duration(backoffS) * time.Second
 
+	// LLM_REMOTE_API_KEY es la excepción a la regla de las variables vacías: sin definir
+	// o vacía significa "remoto apagado", así el compose puede pasarla siempre.
+	if raw, ok := lookup("LLM_REMOTE_API_KEY"); ok {
+		cfg.RemoteAPIKey = strings.TrimSpace(raw)
+	}
+	if cfg.RemoteModel, err = stringValue(lookup, "LLM_REMOTE_MODEL", defaultRemoteModel); err != nil {
+		return Config{}, err
+	}
+	if cfg.RemoteBaseURL, err = stringValue(lookup, "LLM_REMOTE_BASE_URL", defaultRemoteBaseURL); err != nil {
+		return Config{}, err
+	}
+	if cfg.RemoteEnabled() {
+		if err := validateURL("LLM_REMOTE_BASE_URL", cfg.RemoteBaseURL); err != nil {
+			return Config{}, err
+		}
+	}
+	remoteTimeoutS, err := positiveInt(lookup, "LLM_REMOTE_TIMEOUT_S", defaultRemoteTimeoutS)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RemoteTimeout = time.Duration(remoteTimeoutS) * time.Second
+	if cfg.RemoteDailyLimit, err = positiveInt(lookup, "LLM_REMOTE_DAILY_LIMIT", defaultRemoteDailyLimit); err != nil {
+		return Config{}, err
+	}
+	if cfg.RemoteRPM, err = positiveInt(lookup, "LLM_REMOTE_RPM", defaultRemoteRPM); err != nil {
+		return Config{}, err
+	}
+
 	return cfg, nil
 }
 
@@ -128,10 +177,12 @@ func positiveInt(lookup func(string) (string, bool), name string, fallback int) 
 	return value, nil
 }
 
-func validateBaseURL(raw string) error {
+func validateBaseURL(raw string) error { return validateURL("LLM_BASE_URL", raw) }
+
+func validateURL(name, raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("LLM_BASE_URL: debe ser una URL http(s) con host (%q)", raw)
+		return fmt.Errorf("%s: debe ser una URL http(s) con host (%q)", name, raw)
 	}
 	return nil
 }
