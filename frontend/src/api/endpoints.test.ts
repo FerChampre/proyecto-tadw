@@ -74,9 +74,11 @@ describe("endpoints: una función por ruta de 05 §1", () => {
     const reviews = await getMovieReviews(IDS.matrix, { page: 3, pageSize: 10 });
     expect(reviews).toMatchObject({ page: 3, page_size: 10, total: 25 });
     expect(reviews.items).toHaveLength(5);
+    expect(reviews.items[0]).not.toHaveProperty("movie");
 
     const userReviews = await getUserReviews(IDS.userWithReviews, { page: 1, pageSize: 10 });
     expect(userReviews.total).toBe(12);
+    expect(userReviews.items[0]?.movie?.title).toBeTruthy();
 
     const recommendations = await getRecommendations(IDS.userWithReviews, { limit: 12 });
     expect(recommendations.strategy).toBe("personalized");

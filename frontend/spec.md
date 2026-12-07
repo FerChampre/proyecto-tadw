@@ -137,7 +137,7 @@ La lista sale de `GET /api/users` (2.000 usuarios, `{user_id, user_name}`) y se 
 
 ### 6.1 Reseñas del usuario (F6)
 
-`/users/:userId` muestra el nombre del usuario y sus reseñas (`GET /api/users/{id}/reviews`, 10 por página, más recientes primero). Como `PublicReview` no trae el título de la película, cada reseña pide su ficha (`GET /api/movies/{id}`), y esa respuesta queda en caché. Cada reseña enlaza a su ficha. En el encabezado se agrega "Mis reseñas" cuando hay usuario elegido. Un `user_id` con formato inválido (`400`) o que no está en la lista (`404`) muestra "Usuario no encontrado".
+`/users/:userId` muestra el nombre del usuario y sus reseñas (`GET /api/users/{id}/reviews`, 10 por página, más recientes primero), que devuelven `Page<UserReview>` con el resumen de película (`movie: MovieSummary | null`) hidratado por el backend. Cada reseña muestra directamente el título enlazado a su ficha y la miniatura del poster sin pedir `GET /api/movies/{id}` (si `movie` es `null`, muestra "Película no disponible" sin enlace). En el encabezado se agrega "Mis reseñas" cuando hay usuario elegido. Un `user_id` con formato inválido (`400`) o que no está en la lista (`404`) muestra "Usuario no encontrado".
 
 Sirve para mostrar el historial que usa el recomendador, y para comprobar que una reseña enviada terminó guardada.
 

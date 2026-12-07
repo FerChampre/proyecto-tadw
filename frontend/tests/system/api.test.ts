@@ -29,6 +29,7 @@ import {
   recommendationsShape,
   similarShape,
   statusShape,
+  userReviewPageShape,
   userShape,
 } from "./support/schemas";
 import { expectShape, nonEmptyString, object } from "./support/shape";
@@ -146,15 +147,19 @@ describe("Catálogo y ficha", () => {
 });
 
 describe("Reseñas", () => {
-  it("F6: GET /api/users/usr_2000/reviews → Page<PublicReview> del usuario, sin user_email, por fecha descendente", async () => {
+  it("F6: GET /api/users/usr_2000/reviews → Page<UserReview> hidratada, sin user_email, por fecha descendente", async () => {
     const [page, users] = await Promise.all([getUserReviews(TEST_USER_ID, { pageSize: 100 }), getUsers()]);
-    expectShape(page, reviewPageShape, `GET /api/users/${TEST_USER_ID}/reviews`);
+    expectShape(page, userReviewPageShape, `GET /api/users/${TEST_USER_ID}/reviews`);
     expect(page).toMatchObject({ page: 1, page_size: 100 });
     expect(page.total).toBeGreaterThan(0);
     const userName = users.items.find((user) => user.user_id === TEST_USER_ID)?.user_name;
     for (const review of page.items) {
       expect(review).not.toHaveProperty("user_email");
       expect(review).toMatchObject({ user_id: TEST_USER_ID, user_name: userName });
+      if (isCurated(status)) {
+        expect(review.movie).not.toBeNull();
+        expect(review.movie?.id).toBe(review.movie_id);
+      }
     }
     const dates = page.items.map((review) => review.date);
     expect(firstOutOfOrder(dates), `fechas fuera de orden: ${JSON.stringify(dates)}`).toBe(-1);

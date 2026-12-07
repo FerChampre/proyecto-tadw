@@ -102,8 +102,8 @@ export function useMovies(params: MoviesQueryParams, options: { enabled?: boolea
 }
 
 /**
- * `GET /api/movies/{id}` (400/404 → "Película no encontrada"). También sirve para el título en
- * `/users/:id`. `data.contentLanguage` es el `Content-Language` de la respuesta (spec §4.3).
+ * `GET /api/movies/{id}` (400/404 → "Película no encontrada"). `data.contentLanguage` es el
+ * `Content-Language` de la respuesta (spec §4.3).
  */
 export function useMovie(movieId: string | null | undefined) {
   const lang = useLang();
@@ -131,7 +131,7 @@ export function useMovieReviews(movieId: string | null | undefined, page: number
   });
 }
 
-/** `GET /api/users/{id}/reviews`, 10 por página. Un `404` del usuario activo lo descarta (spec §6). */
+/** `GET /api/users/{id}/reviews`, 10 por página (`Page<UserReview>` hidratada con `movie`). Un `404` del usuario activo lo descarta (spec §6). */
 export function useUserReviews(userId: string | null | undefined, page: number) {
   const { pageSizes } = useConfig();
   const lang = useLang();

@@ -29,8 +29,6 @@ export const userPageMessages = defineMessages({
   notFoundBefore: { en: "There's no user with the ID ", es: "No hay ningún usuario con el ID " },
   notFoundAfter: { en: ".", es: "." },
   backToCatalog: { en: "Back to the catalog", es: "Volver al catálogo" },
-  /** Título de la película de una reseña (spec §6.1). */
-  movieLoading: { en: "Loading movie…", es: "Cargando película…" },
+  /** Película ausente en una reseña de usuario (spec §6.1). */
   movieUnavailable: { en: "Movie unavailable", es: "Película no disponible" },
-  viewMovie: { en: "View movie", es: "Ver la película" },
 });

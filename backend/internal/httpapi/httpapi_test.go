@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -824,5 +825,238 @@ func TestTranslationEmptyBypassAndStrictFallbackToEnglish(t *testing.T) {
 	routerErr.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/movies/"+movieID+"/reviews", "es"))
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "en" || rec.Header().Get("Vary") != "Cookie" || !strings.Contains(rec.Body.String(), "Second comment") {
 		t.Fatalf("translator error expected 200 Content-Language=en Vary=Cookie: code=%d lang=%q vary=%q body=%s", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), rec.Body.String())
+	}
+}
+
+func TestUserReviewsBFFHydrationAndEdgeCases(t *testing.T) {
+	const (
+		m1      = "573a13a4f29313caabd10527"
+		mOrphan = "573a13a4f29313caabd99999"
+	)
+	posterURL := "https://example.com/matrix.jpg"
+	year := 1999
+	rating := 8.7
+
+	userReviewsJSON := `{
+		"items": [
+			{"id": "r1", "movie_id": "` + m1 + `", "user_id": "usr_0042", "user_name": "Isabella", "rating": 5, "rating_source": "user", "comment": "Masterpiece", "date": "2026-01-03T00:00:00Z"},
+			{"id": "r2", "movie_id": "` + m1 + `", "user_id": "usr_0042", "user_name": "Isabella", "rating": 4, "rating_source": null, "comment": null, "date": "2026-01-02T00:00:00Z"},
+			{"id": "r3", "movie_id": "` + mOrphan + `", "user_id": "usr_0042", "user_name": "Isabella", "rating": 3, "rating_source": null, "comment": "Deleted movie", "date": "2026-01-01T00:00:00Z"},
+			{"id": "r4", "movie_id": "", "user_id": "usr_0042", "user_name": "Isabella", "rating": null, "rating_source": null, "comment": "Empty movie id", "date": null},
+			{"id": "r5", "movie_id": "bad-id", "user_id": "usr_0042", "user_name": "Isabella", "rating": 2, "rating_source": "llm", "comment": "Bad movie id", "date": null}
+		],
+		"page": 1,
+		"page_size": 10,
+		"total": 5
+	}`
+	movieReviewsJSON := `{
+		"items": [
+			{"id": "mr1", "movie_id": "` + m1 + `", "user_id": "usr_0001", "user_name": "Nathan", "rating": 5, "rating_source": "user", "comment": "Great", "date": "2026-01-01T00:00:00Z"}
+		],
+		"page": 1,
+		"page_size": 10,
+		"total": 1
+	}`
+
+	var (
+		batchCalls       int
+		lastBatchIDs     []string
+		translatorCalls  int
+		lastTransItems   []clients.TranslateItem
+		failBatchLookup  bool
+		failTranslator   bool
+		emptyPageMode    bool
+		onlyInvalidIDs   bool
+		tracker          = state.NewTracker()
+		catalog          *fakeCatalogClient
+		translatorClient *fakeTranslatorClient
+	)
+
+	catalog = &fakeCatalogClient{
+		listUserReviewsFn: func(context.Context, string, url.Values) (json.RawMessage, error) {
+			if emptyPageMode {
+				return json.RawMessage(`{"items":[],"page":1,"page_size":10,"total":0}`), nil
+			}
+			if onlyInvalidIDs {
+				return json.RawMessage(`{"items":[{"id":"r_inv","movie_id":"not-hex","user_id":"usr_0042","user_name":"Isabella","rating":3,"rating_source":null,"comment":"Dirty","date":null}],"page":1,"page_size":10,"total":1}`), nil
+			}
+			return json.RawMessage(userReviewsJSON), nil
+		},
+		listMovieReviewsFn: func(context.Context, string, url.Values) (json.RawMessage, error) {
+			return json.RawMessage(movieReviewsJSON), nil
+		},
+		getMoviesByIDsFn: func(_ context.Context, movieIDs []string) ([]clients.MovieSummary, error) {
+			batchCalls++
+			lastBatchIDs = append([]string(nil), movieIDs...)
+			if failBatchLookup {
+				return nil, clients.ErrDependencyUnavailable
+			}
+			return []clients.MovieSummary{
+				{
+					ID:     m1,
+					Title:  "The Matrix",
+					Year:   &year,
+					Genres: nil, // Verify nil genres are normalized to []
+					Poster: &posterURL,
+					IMDB:   clients.MovieSummaryIMDB{Rating: &rating},
+				},
+			}, nil
+		},
+	}
+
+	translatorClient = &fakeTranslatorClient{
+		translateFn: func(_ context.Context, targetLang string, items []clients.TranslateItem) ([]clients.TranslateResult, error) {
+			translatorCalls++
+			lastTransItems = append([]clients.TranslateItem(nil), items...)
+			if failTranslator {
+				return nil, clients.ErrDependencyUnavailable
+			}
+			out := make([]clients.TranslateResult, len(items))
+			for i, it := range items {
+				txt := "[" + targetLang + "] " + it.Text
+				out[i] = clients.TranslateResult{ID: it.ID, Text: &txt}
+			}
+			return out, nil
+		},
+	}
+
+	router := newTestRouterWithTranslator(t, tracker, catalog, nil, nil, translatorClient, nil)
+
+	assertHydratedItems := func(t *testing.T, body []byte, wantComment0 string) {
+		t.Helper()
+		if strings.Contains(string(body), "user_email") {
+			t.Fatalf("unexpected user_email leak: %s", string(body))
+		}
+		var resp struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil {
+			t.Fatalf("decode response failed: %v", err)
+		}
+		if len(resp.Items) != 5 {
+			t.Fatalf("expected 5 items, got %d", len(resp.Items))
+		}
+		if resp.Items[0]["comment"] != wantComment0 {
+			t.Fatalf("expected item[0] comment=%q, got %#v", wantComment0, resp.Items[0]["comment"])
+		}
+		for _, idx := range []int{0, 1} {
+			rawMovie, exists := resp.Items[idx]["movie"]
+			movieMap, ok := rawMovie.(map[string]any)
+			if !exists || !ok {
+				t.Fatalf("expected item[%d].movie object, got %#v", idx, rawMovie)
+			}
+			if movieMap["id"] != m1 || movieMap["title"] != "The Matrix" {
+				t.Fatalf("unexpected movie metadata at item[%d]: %+v", idx, movieMap)
+			}
+			genresVal, ok := movieMap["genres"].([]any)
+			if !ok || genresVal == nil {
+				t.Fatalf("expected non-null empty genres array at item[%d], got %#v", idx, movieMap["genres"])
+			}
+		}
+		for _, idx := range []int{2, 3, 4} {
+			val, exists := resp.Items[idx]["movie"]
+			if !exists || val != nil {
+				t.Fatalf("expected explicit movie=null at item[%d], exists=%v val=%#v", idx, exists, val)
+			}
+		}
+	}
+
+	// 1. Default English: single batch call with deduplicated valid hex IDs only.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/users/usr_0042/reviews?page=1&page_size=10", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "en" || rec.Header().Get("Vary") != "Cookie" {
+		t.Fatalf("unexpected headers: code=%d lang=%q vary=%q", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"))
+	}
+	if batchCalls != 1 || !slices.Equal(lastBatchIDs, []string{m1, mOrphan}) {
+		t.Fatalf("expected 1 batch call with [%s %s], got calls=%d ids=%v", m1, mOrphan, batchCalls, lastBatchIDs)
+	}
+	if translatorCalls != 0 {
+		t.Fatalf("expected 0 translator calls in English, got %d", translatorCalls)
+	}
+	assertHydratedItems(t, rec.Body.Bytes(), "Masterpiece")
+
+	// 2. Cold Start (curation_started) + Cookie lang=es -> Content-Language: en, movie hydrated, 0 translator calls.
+	tracker.Apply("m1", state.CurationStarted)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/users/usr_0042/reviews", "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "en" || rec.Header().Get("Vary") != "Cookie" || translatorCalls != 0 {
+		t.Fatalf("cold start expected Content-Language=en Vary=Cookie calls=0: code=%d lang=%q vary=%q calls=%d", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), translatorCalls)
+	}
+	assertHydratedItems(t, rec.Body.Bytes(), "Masterpiece")
+
+	// 3. Indexed + Cookie lang=es -> translates only non-null comments with empty PreserveTerms, movie kept verbatim.
+	tracker.Apply("m2", state.CurationFinished)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/users/usr_0042/reviews", "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "es" || rec.Header().Get("Vary") != "Cookie" || translatorCalls != 1 {
+		t.Fatalf("spanish expected 200 Content-Language=es Vary=Cookie calls=1: code=%d lang=%q vary=%q calls=%d", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), translatorCalls)
+	}
+	if len(lastTransItems) != 4 {
+		t.Fatalf("expected 4 non-null comments sent to translator, got %d: %+v", len(lastTransItems), lastTransItems)
+	}
+	for _, item := range lastTransItems {
+		if len(item.PreserveTerms) != 0 {
+			t.Fatalf("expected empty preserve_terms on review comment, got %+v", item.PreserveTerms)
+		}
+	}
+	assertHydratedItems(t, rec.Body.Bytes(), "[es] Masterpiece")
+
+	// 4. Translator unavailable under lang=es -> fallbackEnglish preserves hydrated movie metadata.
+	failTranslator = true
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/users/usr_0042/reviews", "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "en" || rec.Header().Get("Vary") != "Cookie" {
+		t.Fatalf("translator fallback expected 200 Content-Language=en Vary=Cookie, got code=%d lang=%q vary=%q", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"))
+	}
+	assertHydratedItems(t, rec.Body.Bytes(), "Masterpiece")
+	failTranslator = false
+
+	// 5. GET /api/movies/{movie_id}/reviews MUST remain PublicReview without "movie" and make 0 batch calls.
+	prevBatchCalls := batchCalls
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/movies/"+m1+"/reviews", "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "es" || batchCalls != prevBatchCalls {
+		t.Fatalf("movie reviews expected 200 lang=es and 0 batch calls, got code=%d lang=%q batchDelta=%d", rec.Code, rec.Header().Get("Content-Language"), batchCalls-prevBatchCalls)
+	}
+	var movieReviewsResp struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &movieReviewsResp); err != nil {
+		t.Fatalf("decode movie reviews failed: %v", err)
+	}
+	if _, hasMovie := movieReviewsResp.Items[0]["movie"]; hasMovie {
+		t.Fatalf("GET /api/movies/{id}/reviews must not include movie field: %+v", movieReviewsResp.Items[0])
+	}
+
+	// 6. Empty page and invalid-only movie_ids skip GetMoviesByIDs cleanly.
+	emptyPageMode = true
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/users/usr_0042/reviews", "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "es" || batchCalls != prevBatchCalls {
+		t.Fatalf("empty page expected 200 lang=es and 0 batch calls, got code=%d lang=%q batchDelta=%d", rec.Code, rec.Header().Get("Content-Language"), batchCalls-prevBatchCalls)
+	}
+	emptyPageMode = false
+
+	onlyInvalidIDs = true
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/users/usr_0042/reviews", nil))
+	if rec.Code != http.StatusOK || batchCalls != prevBatchCalls {
+		t.Fatalf("invalid-only page expected 200 and 0 batch calls, got code=%d batchDelta=%d", rec.Code, batchCalls-prevBatchCalls)
+	}
+	var invResp struct {
+		Items []map[string]any `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &invResp)
+	if val, exists := invResp.Items[0]["movie"]; !exists || val != nil {
+		t.Fatalf("expected explicit movie=null for dirty movie_id, exists=%v val=%#v", exists, val)
+	}
+	onlyInvalidIDs = false
+
+	// 7. Upstream catalog-api failure during batch hydration -> 503 dependency_unavailable + Retry-After.
+	failBatchLookup = true
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/users/usr_0042/reviews", nil))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), `"dependency_unavailable"`) {
+		t.Fatalf("expected 503 dependency_unavailable on batch lookup error, got %d retry=%q body=%s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
 	}
 }

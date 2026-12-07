@@ -89,8 +89,7 @@ export const movieDetailShape = object({
   ...clientContentLanguage,
 });
 
-/** `PublicReview`: sin `user_email` (01 §4); `object` rechaza cualquier campo de más. */
-export const publicReviewShape = object({
+const publicReviewFields = {
   id: hexId,
   movie_id: hexId,
   user_id: nullable(string),
@@ -99,10 +98,22 @@ export const publicReviewShape = object({
   rating_source: nullable(oneOf("llm", "user")),
   comment: nullable(string),
   date: nullable(isoDateTime),
-});
+};
+
+/** `PublicReview`: sin `user_email` ni `movie` (01 §4); `object` rechaza cualquier campo de más. */
+export const publicReviewShape = object(publicReviewFields);
 
 /** `Page<PublicReview>` tal como la devuelve el cliente: con el `contentLanguage` que suma `endpoints.ts`. */
 export const reviewPageShape = pageOf(publicReviewShape, clientContentLanguage);
+
+/** `UserReview`: `PublicReview` hidratada con `movie: MovieSummary | null` en `GET /api/users/{id}/reviews`. */
+export const userReviewShape = object({
+  ...publicReviewFields,
+  movie: nullable(movieSummaryShape),
+});
+
+/** `Page<UserReview>` hidratada tal como la devuelve el cliente en `GET /api/users/{id}/reviews`. */
+export const userReviewPageShape = pageOf(userReviewShape, clientContentLanguage);
 
 export const recommendationsShape = object({
   strategy: oneOf("personalized", "popular_fallback"),
