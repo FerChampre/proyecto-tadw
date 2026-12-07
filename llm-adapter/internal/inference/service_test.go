@@ -459,7 +459,7 @@ func TestInferLocalNoTocaElRemoto(t *testing.T) {
 	if remote.calls.Load() != 0 || local.calls.Load() != 2 || stats.RemoteCalls != 0 {
 		t.Fatalf("remoto %d, local %d, stats %+v", remote.calls.Load(), local.calls.Load(), stats)
 	}
-	if service.gate.used != 0 {
+	if service.gate.Used() != 0 {
 		t.Fatal("InferLocal no gasta cuota")
 	}
 }

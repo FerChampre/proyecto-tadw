@@ -245,3 +245,24 @@ export interface AuditSummary {
 
 export type ErrorCode = "invalid_request" | "not_found" | "not_ready" | "dependency_unavailable" | "internal_error";
 
+// ---------------------------------------------------------------------------
+// Chatbot conversacional (POST /api/chat)
+
+export type ChatRole = "user" | "assistant";
+
+export interface ChatHistoryItem {
+  role: ChatRole;
+  content: string;
+}
+
+export interface ChatRequest {
+  message: string;
+  history?: ChatHistoryItem[];
+  user_id?: string;
+}
+
+export interface ChatResponse {
+  reply: string;
+  movies: MovieSummary[];
+}
+

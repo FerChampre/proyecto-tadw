@@ -12,6 +12,7 @@ import (
 
 	"dcic-flix26/llm-adapter/internal/concurrency"
 	"dcic-flix26/llm-adapter/internal/provider"
+	"dcic-flix26/llm-adapter/internal/remotegate"
 )
 
 // Stats resume un pedido para el log (spec §8).
@@ -35,7 +36,7 @@ type Service struct {
 	// Modelo remoto (opcional, ver EnableRemote). Si remote es nil, todo va al local.
 	remote        provider.Provider
 	remoteTimeout time.Duration
-	gate          *remoteGate
+	gate          *remotegate.Gate
 }
 
 // New arma el servicio con un semáforo propio de capacidad maxConcurrency.
@@ -61,9 +62,14 @@ func NewWithSemaphore(p provider.Provider, itemsPerCall int, sem *concurrency.Se
 // pedido, y usa el modelo local como respaldo. dailyLimit son los pedidos por día y rpm
 // los pedidos por minuto que se le mandan como máximo.
 func (s *Service) EnableRemote(p provider.Provider, timeout time.Duration, dailyLimit, rpm int) {
+	s.EnableRemoteWithGate(p, timeout, remotegate.New(dailyLimit, rpm, s.logger))
+}
+
+// EnableRemoteWithGate activa el modelo remoto compartiendo un Gate existente.
+func (s *Service) EnableRemoteWithGate(p provider.Provider, timeout time.Duration, gate *remotegate.Gate) {
 	s.remote = p
 	s.remoteTimeout = timeout
-	s.gate = newRemoteGate(dailyLimit, rpm, s.logger)
+	s.gate = gate
 }
 
 // Infer devuelve un resultado por ítem, en el mismo orden (spec §4.2).
@@ -76,10 +82,10 @@ func (s *Service) EnableRemote(p provider.Provider, timeout time.Duration, daily
 // Errores: provider.ErrUnavailable (el pedido es 503), provider.ErrConfig (500) o el
 // error del contexto si el pedido se canceló desde afuera.
 func (s *Service) Infer(ctx context.Context, items []provider.Item) ([]Result, Stats, error) {
-	if s.remote == nil {
+	if s.remote == nil || s.gate == nil {
 		return s.InferLocal(ctx, items)
 	}
-	allowed, err := s.gate.acquire(ctx)
+	allowed, err := s.gate.Acquire(ctx)
 	if err != nil {
 		return nil, Stats{}, err
 	}
@@ -93,7 +99,7 @@ func (s *Service) Infer(ctx context.Context, items []provider.Item) ([]Result, S
 			return nil, stats, ctx.Err() // lo canceló el cliente: sin respaldo
 		}
 		s.logger.Warn("el modelo remoto falló: el pedido va al modelo local", "items", len(items), "err", err.Error())
-		s.gate.failure(err)
+		s.gate.Failure(err)
 		local, localStats, localErr := s.inferLocalOnly(ctx, items)
 		localStats.RemoteCalls = stats.RemoteCalls
 		return local, localStats, localErr

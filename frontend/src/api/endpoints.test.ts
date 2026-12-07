@@ -15,6 +15,7 @@ import {
   getUserReviews,
   getUsers,
   normalizeGenres,
+  postChat,
   postReview,
 } from "./endpoints";
 
@@ -212,5 +213,27 @@ describe("getGenres: las dos formas de GET /api/genres (spec §4.4, F26)", () =>
     ]);
     expect(normalizeGenres(undefined)).toEqual([]);
     expect(normalizeGenres({ items: [] })).toEqual([]);
+  });
+});
+
+describe("postChat (POST /api/chat)", () => {
+  it("envía message/history/user_id con cookie lang y devuelve reply + movies", async () => {
+    const res = await postChat(
+      {
+        message: "Ciencia ficción de los 90",
+        history: [{ role: "user", content: "Hola" }],
+        user_id: "usr_0042",
+      },
+      { lang: "es" },
+    );
+    expect(res.reply).toContain("Ciencia ficción de los 90");
+    expect(res.movies).toHaveLength(1);
+    const [request] = mockBackend.requests("POST", "/api/chat");
+    expect(request?.langs).toEqual(["es"]);
+    expect(request?.body).toEqual({
+      message: "Ciencia ficción de los 90",
+      history: [{ role: "user", content: "Hola" }],
+      user_id: "usr_0042",
+    });
   });
 });

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 
 from app.config import Settings
@@ -119,3 +121,41 @@ def test_hybrid_recommendations_similar_persistence_and_fold_in(tmp_path: Path) 
     # Full save_model supersedes and clears stale online_reviews.ndjson
     save_model(warm_reloaded, tmp_path)
     assert not (tmp_path / ONLINE_REVIEWS_FILE).exists()
+
+
+def test_search_index_ranking_filters_latency_and_v2_persistence(tmp_path: Path) -> None:
+    cfg = Settings(model_dir=tmp_path, min_user_ratings=5, als_factors=4, als_iters=8)
+    bundle = _sample_bundle()
+    engine = HybridRecommender.fit(bundle, cfg)
+
+    # 1. Text relevance: "christopher nolan dream" ranks Nolan movies top-2, "inception heist" ranks movie 1 first
+    hits = engine.search_movies(query="christopher nolan dream", limit=5)
+    assert len(hits) >= 2
+    assert {hits[0][0], hits[1][0]} == {f"{1:024x}", f"{2:024x}"}
+    assert engine.search_movies(query="inception heist", limit=2)[0][0] == f"{1:024x}"
+
+    # 2. Structured genre & year range filters without query text
+    scifi_2002_plus = engine.search_movies(query="", genre="Sci-Fi", year_from=2002, year_to=2003, limit=5)
+    assert {mid for mid, _ in scifi_2002_plus} == {f"{2:024x}", f"{3:024x}"}
+
+    # 3. Unknown term returns empty list
+    assert engine.search_movies(query="nonexistent_token_xyz", limit=5) == []
+
+    # 4. Persistence v2 round-trip preserves search index without pickle
+    save_model(engine, tmp_path)
+    assert has_valid_model(tmp_path)
+    loaded = load_model(tmp_path, min_user_ratings=5)
+    assert loaded.search_movies(query="alien language", limit=2)[0][0] == f"{3:024x}"
+
+    # 5. Latency budget (< 50 ms on in-memory search)
+    t0 = time.perf_counter()
+    loaded.search_movies(query="dream mind heist", genre="Sci-Fi", year_from=2000, year_to=2020, limit=8)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 50.0
+
+    # 6. v1 manifest triggers invalidation so search index is rebuilt
+    manifest_path = tmp_path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["schema_version"] = 1
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert has_valid_model(tmp_path) is False

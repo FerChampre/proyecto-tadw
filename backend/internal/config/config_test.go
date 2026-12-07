@@ -54,6 +54,12 @@ func TestLoadFromLookupDefaults(t *testing.T) {
 	if cfg.TranslatorTimeout != 25*time.Second {
 		t.Fatalf("unexpected TranslatorTimeout: %v", cfg.TranslatorTimeout)
 	}
+	if cfg.ChatbotURL != "http://chatbot:8000" {
+		t.Fatalf("unexpected ChatbotURL: %s", cfg.ChatbotURL)
+	}
+	if cfg.ChatbotTimeout != 25*time.Second {
+		t.Fatalf("unexpected ChatbotTimeout: %v", cfg.ChatbotTimeout)
+	}
 }
 
 func TestLoadFromLookupOverridesAndTrimming(t *testing.T) {
@@ -70,6 +76,8 @@ func TestLoadFromLookupOverridesAndTrimming(t *testing.T) {
 		"AUDITOR_TIMEOUT_S":     "7",
 		"TRANSLATOR_URL":        "http://translator.local:8003/",
 		"TRANSLATOR_TIMEOUT_S":  "18",
+		"CHATBOT_URL":           "http://chatbot.local:8004/",
+		"CHATBOT_TIMEOUT_S":     "22",
 	}))
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
@@ -93,6 +101,9 @@ func TestLoadFromLookupOverridesAndTrimming(t *testing.T) {
 	if cfg.TranslatorURL != "http://translator.local:8003" || cfg.TranslatorTimeout != 18*time.Second {
 		t.Fatalf("unexpected translator config: %s, %v", cfg.TranslatorURL, cfg.TranslatorTimeout)
 	}
+	if cfg.ChatbotURL != "http://chatbot.local:8004" || cfg.ChatbotTimeout != 22*time.Second {
+		t.Fatalf("unexpected chatbot config: %s, %v", cfg.ChatbotURL, cfg.ChatbotTimeout)
+	}
 }
 
 func TestLoadFromLookupInvalidValues(t *testing.T) {
@@ -112,6 +123,8 @@ func TestLoadFromLookupInvalidValues(t *testing.T) {
 		{"invalid auditor timeout", map[string]string{"AUDITOR_TIMEOUT_S": "not-an-int"}},
 		{"invalid translator url", map[string]string{"TRANSLATOR_URL": "ftp://translator:8000"}},
 		{"invalid translator timeout", map[string]string{"TRANSLATOR_TIMEOUT_S": "0"}},
+		{"invalid chatbot url", map[string]string{"CHATBOT_URL": "ftp://chatbot:8000"}},
+		{"invalid chatbot timeout", map[string]string{"CHATBOT_TIMEOUT_S": "0"}},
 	}
 
 	for _, tc := range cases {

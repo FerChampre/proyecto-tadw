@@ -81,3 +81,29 @@ export function SpinnerIcon({ className = "h-4 w-4" }: IconProps) {
     </svg>
   );
 }
+
+export function ChatSparkIcon({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" {...stroke} aria-hidden="true" className={className}>
+      <path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h6a2.5 2.5 0 0 1 2.5 2.5v5A2.5 2.5 0 0 1 13 13H8.5L5 16v-3H7a2.5 2.5 0 0 1-2.5-2.5v-5Z" />
+      <path d="M10 6.25v3.5M8.25 8h3.5" />
+    </svg>
+  );
+}
+
+export function SendIcon({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" {...stroke} aria-hidden="true" className={className}>
+      <path d="M16.5 3.5 9.25 10.75" />
+      <path d="m16.5 3.5-4.75 13-2.5-5.75L3.5 8.25l13-4.75Z" />
+    </svg>
+  );
+}
+
+export function TrashIcon({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" {...stroke} aria-hidden="true" className={className}>
+      <path d="M4.5 5.5h11M7.5 5.5V4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5M6.5 5.5l.75 10a1 1 0 0 0 1 .92h3.5a1 1 0 0 0 1-.92l.75-10" />
+    </svg>
+  );
+}

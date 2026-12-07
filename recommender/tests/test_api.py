@@ -74,3 +74,46 @@ def test_ready_endpoints_and_validation_errors(tmp_path: Path) -> None:
         r_missing = client.get(f"/v1/movies/{99999:024x}/similar")
         assert r_missing.status_code == 404
         assert r_missing.json()["error"]["code"] == "not_found"
+
+
+def test_search_endpoint_and_error_contracts(tmp_path: Path) -> None:
+    cfg = Settings(model_dir=tmp_path, min_user_ratings=5, als_factors=4, als_iters=8)
+    coord = RecommenderCoordinator(settings=cfg)
+    coord.state = "indexing"
+    coord.engine = None
+    unready_app = create_app(settings=cfg, coordinator=coord, start_coordinator=False)
+    with TestClient(unready_app) as client:
+        r_503 = client.get("/v1/search?q=dream")
+        assert r_503.status_code == 503
+        assert r_503.json()["error"]["code"] == "not_ready"
+        assert r_503.headers.get("Retry-After") == "5"
+
+    coord.state = "indexed"
+    coord.engine = HybridRecommender.fit(_sample_bundle(), cfg)
+    app = create_app(settings=cfg, coordinator=coord, start_coordinator=False)
+    with TestClient(app) as client:
+        r_ok = client.get("/v1/search?q=inception&genre=Sci-Fi&year_from=2000&year_to=2010&limit=5")
+        assert r_ok.status_code == 200
+        items = r_ok.json()["items"]
+        assert len(items) == 1
+        assert items[0]["movie_id"] == f"{1:024x}"
+
+        # Empty query + no filters -> 400 invalid_request
+        r_empty = client.get("/v1/search")
+        assert r_empty.status_code == 400
+        assert r_empty.json()["error"]["code"] == "invalid_request"
+
+        # Invalid genre -> 400 invalid_request
+        r_bad_genre = client.get("/v1/search?genre=NotAGenre")
+        assert r_bad_genre.status_code == 400
+        assert r_bad_genre.json()["error"]["code"] == "invalid_request"
+
+        # Inverted year range -> 400 invalid_request
+        r_bad_years = client.get("/v1/search?year_from=2020&year_to=2010")
+        assert r_bad_years.status_code == 400
+        assert r_bad_years.json()["error"]["code"] == "invalid_request"
+
+        # Out-of-bounds limit -> 400 invalid_request
+        r_bad_limit = client.get("/v1/search?q=dream&limit=51")
+        assert r_bad_limit.status_code == 400
+        assert r_bad_limit.json()["error"]["code"] == "invalid_request"

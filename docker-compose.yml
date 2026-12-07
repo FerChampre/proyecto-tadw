@@ -126,6 +126,8 @@ services:
       AUDITOR_TIMEOUT_S: "5"
       TRANSLATOR_URL: http://translator:8000
       TRANSLATOR_TIMEOUT_S: "25"
+      CHATBOT_URL: http://chatbot:8000
+      CHATBOT_TIMEOUT_S: "25"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -245,6 +247,26 @@ services:
     volumes:
       - translator_cache:/data/cache
     depends_on:
+      llm-adapter:
+        condition: service_started
+    networks: [app_net]
+
+  chatbot:
+    <<: *app
+    build: ./chatbot
+    environment:
+      <<: *retry-env
+      CATALOG_API_URL: http://catalog-api:8000
+      CATALOG_API_TIMEOUT_S: "5"
+      RECOMMENDER_URL: http://recommender:8000
+      RECOMMENDER_TIMEOUT_S: "5"
+      LLM_ADAPTER_URL: http://llm-adapter:8000
+      LLM_ADAPTER_TIMEOUT_S: "22"
+    depends_on:
+      catalog-api:
+        condition: service_started
+      recommender:
+        condition: service_started
       llm-adapter:
         condition: service_started
     networks: [app_net]

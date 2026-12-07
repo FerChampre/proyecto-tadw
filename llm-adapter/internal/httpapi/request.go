@@ -69,6 +69,88 @@ func parseTranslateRequest(w http.ResponseWriter, r *http.Request, batchSize int
 	return targetLang, items, nil
 }
 
+const (
+	maxChatMessages    = 20
+	maxChatMessageRune = 4000
+	maxChatTokens      = 4096
+	defaultChatTokens  = 512
+)
+
+// parseChatRequest lee y valida el cuerpo de POST /v1/chat.
+func parseChatRequest(w http.ResponseWriter, r *http.Request) (provider.ChatRequest, *requestError) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		return provider.ChatRequest{}, invalidField("body", "no se pudo leer o pasa de %d bytes", maxBodyBytes)
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil || envelope == nil {
+		return provider.ChatRequest{}, invalidField("body", "debe ser un objeto JSON")
+	}
+
+	var system string
+	if rawSys, ok := envelope["system"]; ok && string(rawSys) != "null" {
+		if json.Unmarshal(rawSys, &system) != nil {
+			return provider.ChatRequest{}, invalidField("system", "debe ser un string")
+		}
+		system = truncateRunes(strings.TrimSpace(system), maxChatMessageRune)
+	}
+
+	var rawMsgs []json.RawMessage
+	if raw, ok := envelope["messages"]; !ok || json.Unmarshal(raw, &rawMsgs) != nil || rawMsgs == nil {
+		return provider.ChatRequest{}, invalidField("messages", "debe ser una lista")
+	}
+	if len(rawMsgs) == 0 {
+		return provider.ChatRequest{}, invalidField("messages", "no puede estar vacía")
+	}
+	if len(rawMsgs) > maxChatMessages {
+		return provider.ChatRequest{}, invalidField("messages", "admite como máximo %d mensajes", maxChatMessages)
+	}
+
+	msgs := make([]provider.ChatMessage, len(rawMsgs))
+	for i, raw := range rawMsgs {
+		field := fmt.Sprintf("messages[%d]", i)
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil || fields == nil {
+			return provider.ChatRequest{}, invalidField(field, "debe ser un objeto")
+		}
+		role, ok := nonEmptyString(fields["role"])
+		if !ok || (role != "user" && role != "assistant") {
+			return provider.ChatRequest{}, invalidField(field+".role", "debe ser user o assistant")
+		}
+		content, ok := nonEmptyString(fields["content"])
+		if !ok {
+			return provider.ChatRequest{}, invalidField(field+".content", "debe ser un string con contenido")
+		}
+		msgs[i] = provider.ChatMessage{
+			Role:    role,
+			Content: truncateRunes(strings.TrimSpace(content), maxChatMessageRune),
+		}
+	}
+
+	var responseSchema json.RawMessage
+	if rawSchema, ok := envelope["json_schema"]; ok && len(rawSchema) > 0 && string(rawSchema) != "null" {
+		var schemaObj map[string]any
+		if json.Unmarshal(rawSchema, &schemaObj) != nil || schemaObj == nil {
+			return provider.ChatRequest{}, invalidField("json_schema", "debe ser un objeto JSON Schema")
+		}
+		responseSchema = rawSchema
+	}
+
+	maxTokens := defaultChatTokens
+	if rawMax, ok := envelope["max_tokens"]; ok && len(rawMax) > 0 && string(rawMax) != "null" {
+		if json.Unmarshal(rawMax, &maxTokens) != nil || maxTokens < 1 || maxTokens > maxChatTokens {
+			return provider.ChatRequest{}, invalidField("max_tokens", "debe ser un entero entre 1 y %d", maxChatTokens)
+		}
+	}
+
+	return provider.ChatRequest{
+		System:         system,
+		Messages:       msgs,
+		ResponseSchema: responseSchema,
+		MaxTokens:      maxTokens,
+	}, nil
+}
+
 func parseEnvelopeAndItems(w http.ResponseWriter, r *http.Request, batchSize, maxRunes int, withPreserveTerms bool) (map[string]json.RawMessage, []provider.TranslationItem, *requestError) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {

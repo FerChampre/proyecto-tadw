@@ -22,6 +22,8 @@ const (
 	defaultAuditorTimeoutS    = 5
 	defaultTranslatorURL      = "http://translator:8000"
 	defaultTranslatorTimeoutS = 25
+	defaultChatbotURL         = "http://chatbot:8000"
+	defaultChatbotTimeoutS    = 25
 )
 
 // Config holds runtime settings loaded from environment variables.
@@ -38,6 +40,8 @@ type Config struct {
 	AuditorTimeout     time.Duration
 	TranslatorURL      string
 	TranslatorTimeout  time.Duration
+	ChatbotURL         string
+	ChatbotTimeout     time.Duration
 }
 
 // Load reads configuration from process environment variables.
@@ -107,6 +111,16 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	chatbotURL, err := httpURLOrDefault(lookup, "CHATBOT_URL", defaultChatbotURL)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid CHATBOT_URL: %w", err)
+	}
+
+	chatbotTimeoutS, err := positiveIntOrDefault(lookup, "CHATBOT_TIMEOUT_S", defaultChatbotTimeoutS)
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
 		Port:               port,
 		RabbitMQURI:        rabbitURI,
@@ -120,6 +134,8 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		AuditorTimeout:     time.Duration(auditorTimeoutS) * time.Second,
 		TranslatorURL:      translatorURL,
 		TranslatorTimeout:  time.Duration(translatorTimeoutS) * time.Second,
+		ChatbotURL:         chatbotURL,
+		ChatbotTimeout:     time.Duration(chatbotTimeoutS) * time.Second,
 	}, nil
 }
 

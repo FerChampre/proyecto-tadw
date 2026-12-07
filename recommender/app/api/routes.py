@@ -10,11 +10,43 @@ from app.api.errors import APIError
 from app.api.schemas import (
     HealthResponse,
     RecommendationItem,
+    SearchMoviesResponse,
     SimilarMoviesResponse,
     UserRecommendationsResponse,
 )
 
 OBJECT_ID_RE = re.compile(r"^[0-9a-f]{24}$")
+
+CLOSED_GENRES: frozenset[str] = frozenset(
+    {
+        "action",
+        "adventure",
+        "animation",
+        "biography",
+        "comedy",
+        "crime",
+        "documentary",
+        "drama",
+        "family",
+        "fantasy",
+        "film-noir",
+        "history",
+        "horror",
+        "music",
+        "musical",
+        "mystery",
+        "news",
+        "reality-tv",
+        "romance",
+        "sci-fi",
+        "short",
+        "sport",
+        "talk-show",
+        "thriller",
+        "war",
+        "western",
+    }
+)
 
 router = APIRouter()
 
@@ -85,5 +117,61 @@ async def get_similar_movies(
             details={"movie_id": movie_id},
         )
     return SimilarMoviesResponse(
+        items=[RecommendationItem(movie_id=mid, score=round(score, 4)) for mid, score in items],
+    )
+
+
+@router.get(
+    "/v1/search",
+    response_model=SearchMoviesResponse,
+)
+async def search_movies(
+    request: Request,
+    q: str = Query(default="", max_length=300),
+    genre: str | None = Query(default=None, max_length=40),
+    year_from: int | None = Query(default=None, ge=1880, le=2100),
+    year_to: int | None = Query(default=None, ge=1880, le=2100),
+    limit: int = Query(default=8, ge=1, le=50),
+) -> SearchMoviesResponse:
+    """In-memory TF-IDF + structured filter search returning movie IDs in < 50 ms."""
+    q_clean = q.strip()
+    genre_clean: str | None = None
+    if genre is not None:
+        g_norm = genre.strip().lower()
+        if g_norm:
+            if g_norm not in CLOSED_GENRES:
+                raise APIError(
+                    status_code=400,
+                    code="invalid_request",
+                    message="Unsupported genre filter.",
+                    details={"field": "genre"},
+                )
+            genre_clean = g_norm
+
+    if year_from is not None and year_to is not None and year_from > year_to:
+        raise APIError(
+            status_code=400,
+            code="invalid_request",
+            message="year_from must be less than or equal to year_to.",
+            details={"field": "year_from"},
+        )
+
+    if not q_clean and genre_clean is None and year_from is None and year_to is None:
+        raise APIError(
+            status_code=400,
+            code="invalid_request",
+            message="At least one of q, genre, year_from, or year_to must be provided.",
+            details={"field": "q"},
+        )
+
+    engine = _require_ready_engine(request)
+    items = engine.search_movies(
+        query=q_clean,
+        genre=genre_clean,
+        year_from=year_from,
+        year_to=year_to,
+        limit=limit,
+    )
+    return SearchMoviesResponse(
         items=[RecommendationItem(movie_id=mid, score=round(score, 4)) for mid, score in items],
     )

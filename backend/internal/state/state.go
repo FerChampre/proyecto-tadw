@@ -82,6 +82,11 @@ func (tracker *Tracker) CanTranslate() bool {
 	return current == CurationFinished || current == Indexed
 }
 
+// CanChat reports whether conversational chatbot endpoints are enabled (indexed only).
+func (tracker *Tracker) CanChat() bool {
+	return tracker.Current() == Indexed
+}
+
 // Apply updates the state from a system.state message.
 // Duplicate messageIDs are ignored, and once Indexed is reached the state never regresses.
 func (tracker *Tracker) Apply(messageID string, nextState State) bool {

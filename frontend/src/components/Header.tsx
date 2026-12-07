@@ -3,7 +3,9 @@ import { Link, NavLink } from "react-router";
 import { useMessages } from "../i18n/messages";
 import { useActiveUser } from "../state/activeUser";
 import { headerMessages } from "./Header.messages";
+import { useChatDrawer } from "./headerContext";
 import { HeaderSearch } from "./HeaderSearch";
+import { ChatSparkIcon } from "./icons";
 import { LanguageSwitch } from "./LanguageSwitch";
 import { UserSelector } from "./UserSelector";
 
@@ -61,6 +63,7 @@ const navLinkClass = ({ isActive }: { isActive: boolean }) =>
 export function Header({ overlay = false }: { overlay?: boolean }) {
   const t = useMessages(headerMessages);
   const { userId } = useActiveUser();
+  const { chatOpen, toggleChat } = useChatDrawer();
   const atTop = useAtTop();
   const transparent = overlay && atTop;
   const myReviews = userId ? `/users/${encodeURIComponent(userId)}` : null;
@@ -83,6 +86,21 @@ export function Header({ overlay = false }: { overlay?: boolean }) {
         </nav>
         <div className="ml-auto flex items-center gap-1.5 sm:gap-3">
           <HeaderSearch />
+          <button
+            type="button"
+            onClick={toggleChat}
+            aria-expanded={chatOpen}
+            aria-controls="chat-drawer"
+            aria-label={t.assistant}
+            className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-sm font-medium transition-colors ${
+              chatOpen
+                ? "border-proyector bg-proyector text-sala"
+                : "border-proyector/25 bg-proyector-suave text-proyector hover:bg-proyector/20"
+            }`}
+          >
+            <ChatSparkIcon className="h-4 w-4 shrink-0" />
+            <span className="max-sm:sr-only">{t.assistant}</span>
+          </button>
           <LanguageSwitch />
           <UserSelector
             footer={

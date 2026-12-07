@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { Outlet, ScrollRestoration } from "react-router";
 import { useMessages } from "../i18n/messages";
 import { ToastViewport } from "../state/toasts";
+import { ChatDrawer } from "./ChatDrawer";
 import { Header } from "./Header";
 import { HeaderProvider, useHeaderOverlayRequested } from "./headerContext";
 import { layoutMessages } from "./Layout.messages";
@@ -51,6 +52,7 @@ function Frame() {
         <Outlet />
       </main>
       <Footer projectText={t.footerProject} note={t.footerNote} />
+      <ChatDrawer />
       <ToastViewport />
       <ScrollRestoration />
     </div>

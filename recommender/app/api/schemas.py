@@ -23,3 +23,7 @@ class UserRecommendationsResponse(BaseModel):
 
 class SimilarMoviesResponse(BaseModel):
     items: list[RecommendationItem]
+
+
+class SearchMoviesResponse(BaseModel):
+    items: list[RecommendationItem]

@@ -137,6 +137,20 @@ func (f *fakePublisher) PublishReviewSubmitted(_ context.Context, event messagin
 	return nil
 }
 
+type fakeChatbotClient struct {
+	chatFn func(ctx context.Context, req clients.ChatbotRequest) (clients.ChatbotResponse, error)
+}
+
+func (f *fakeChatbotClient) Chat(ctx context.Context, req clients.ChatbotRequest) (clients.ChatbotResponse, error) {
+	if f.chatFn != nil {
+		return f.chatFn(ctx, req)
+	}
+	return clients.ChatbotResponse{
+		Reply:  "Grounded movie reply",
+		Movies: []clients.MovieSummary{},
+	}, nil
+}
+
 func testUserStore(t *testing.T) *users.Store {
 	t.Helper()
 	store, err := users.NewStore([]users.Record{
@@ -171,6 +185,20 @@ func newTestRouterWithTranslator(
 	publisher messaging.ReviewSubmittedPublisher,
 ) http.Handler {
 	t.Helper()
+	return newTestRouterWithChatbot(t, tracker, catalog, recommender, auditor, translator, &fakeChatbotClient{}, publisher)
+}
+
+func newTestRouterWithChatbot(
+	t *testing.T,
+	tracker *state.Tracker,
+	catalog clients.CatalogClient,
+	recommender clients.RecommenderClient,
+	auditor clients.AuditorClient,
+	translator clients.TranslatorClient,
+	chatbot clients.ChatbotClient,
+	publisher messaging.ReviewSubmittedPublisher,
+) http.Handler {
+	t.Helper()
 	if tracker == nil {
 		tracker = state.NewTracker()
 	}
@@ -186,6 +214,9 @@ func newTestRouterWithTranslator(
 	if translator == nil {
 		translator = &fakeTranslatorClient{}
 	}
+	if chatbot == nil {
+		chatbot = &fakeChatbotClient{}
+	}
 	if publisher == nil {
 		publisher = &fakePublisher{}
 	}
@@ -196,6 +227,7 @@ func newTestRouterWithTranslator(
 		RecommenderClient: recommender,
 		AuditorClient:     auditor,
 		TranslatorClient:  translator,
+		ChatbotClient:     chatbot,
 		ReviewPublisher:   publisher,
 		Logger:            slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	})
@@ -1058,5 +1090,105 @@ func TestUserReviewsBFFHydrationAndEdgeCases(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/users/usr_0042/reviews", nil))
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), `"dependency_unavailable"`) {
 		t.Fatalf("expected 503 dependency_unavailable on batch lookup error, got %d retry=%q body=%s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+	}
+}
+
+func TestChatEndpointContractsAndStatusSchemaUnchanged(t *testing.T) {
+	tracker := state.NewTracker()
+	var seenReq clients.ChatbotRequest
+	var failChatbot bool
+	chatbot := &fakeChatbotClient{
+		chatFn: func(_ context.Context, req clients.ChatbotRequest) (clients.ChatbotResponse, error) {
+			seenReq = req
+			if failChatbot {
+				return clients.ChatbotResponse{}, clients.ErrDependencyUnavailable
+			}
+			return clients.ChatbotResponse{
+				Reply: "Te recomiendo Inception.",
+				Movies: []clients.MovieSummary{
+					{ID: "507f1f77bcf86cd799439011", Title: "Inception", Genres: []string{"Sci-Fi"}},
+				},
+			}, nil
+		},
+	}
+	router := newTestRouterWithChatbot(t, tracker, nil, nil, nil, nil, chatbot, nil)
+
+	// 1. Bloqueado en initializing y curation_finished -> 503 not_ready con Retry-After y state.
+	tracker.Apply("m1", state.CurationFinished)
+	rec503 := httptest.NewRecorder()
+	router.ServeHTTP(rec503, httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"Hola"}`)))
+	if rec503.Code != http.StatusServiceUnavailable || rec503.Header().Get("Retry-After") == "" ||
+		!strings.Contains(rec503.Body.String(), `"not_ready"`) || !strings.Contains(rec503.Body.String(), `"curation_finished"`) {
+		t.Fatalf("expected 503 not_ready with curation_finished state, got %d body=%s", rec503.Code, rec503.Body.String())
+	}
+
+	// Avanzar a indexed.
+	tracker.Apply("m2", state.Indexed)
+
+	// 2. GET /api/status conserva exactamente state + features.{vote,recommendations}.
+	recStatus := httptest.NewRecorder()
+	router.ServeHTTP(recStatus, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	var statusPayload map[string]any
+	_ = json.Unmarshal(recStatus.Body.Bytes(), &statusPayload)
+	features, _ := statusPayload["features"].(map[string]any)
+	if len(statusPayload) != 2 || len(features) != 2 || features["vote"] != true || features["recommendations"] != true {
+		t.Fatalf("GET /api/status schema drifted: %v", statusPayload)
+	}
+
+	// 3. GET /api/chat -> 405 Method Not Allowed.
+	rec405 := httptest.NewRecorder()
+	router.ServeHTTP(rec405, httptest.NewRequest(http.MethodGet, "/api/chat", nil))
+	if rec405.Code != http.StatusMethodNotAllowed || rec405.Header().Get("Allow") != "POST" {
+		t.Fatalf("expected 405 Allow=POST, got %d allow=%q", rec405.Code, rec405.Header().Get("Allow"))
+	}
+
+	// 4. Validaciones estrictas 400 invalid_request.
+	for _, tc := range []struct {
+		name  string
+		body  string
+		field string
+	}{
+		{"empty body", "", "body"},
+		{"unknown field", `{"message":"Hola","extra":1}`, "body"},
+		{"empty message", `{"message":"  "}`, "message"},
+		{"too long message", `{"message":"` + strings.Repeat("x", 1001) + `"}`, "message"},
+		{"bad role", `{"message":"Hola","history":[{"role":"system","content":"x"}]}`, "history"},
+		{"unknown user_id", `{"message":"Hola","user_id":"usr_0000"}`, "user_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(tc.body)))
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"field":"`+tc.field+`"`) {
+				t.Fatalf("expected 400 field=%s, got %d body=%s", tc.field, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// 5. Cookie lang=es + user_id válido -> 200 OK con Vary: Cookie y Content-Language: es.
+	reqES := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"Sci-fi de los 90","user_id":"usr_0001"}`))
+	reqES.AddCookie(&http.Cookie{Name: "lang", Value: "es"})
+	recES := httptest.NewRecorder()
+	router.ServeHTTP(recES, reqES)
+	if recES.Code != http.StatusOK || recES.Header().Get("Content-Language") != "es" || recES.Header().Get("Vary") != "Cookie" {
+		t.Fatalf("expected 200 Content-Language=es Vary=Cookie, got %d lang=%q vary=%q body=%s",
+			recES.Code, recES.Header().Get("Content-Language"), recES.Header().Get("Vary"), recES.Body.String())
+	}
+	if seenReq.Lang != "es" || seenReq.UserID != "usr_0001" {
+		t.Fatalf("unexpected forwarded request: %+v", seenReq)
+	}
+
+	// 6. Sin cookie -> default "en" y Content-Language: en.
+	recEN := httptest.NewRecorder()
+	router.ServeHTTP(recEN, httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"Recommend a sci-fi movie"}`)))
+	if recEN.Code != http.StatusOK || recEN.Header().Get("Content-Language") != "en" || seenReq.Lang != "en" {
+		t.Fatalf("expected default en, got %d lang=%q forwarded=%q", recEN.Code, recEN.Header().Get("Content-Language"), seenReq.Lang)
+	}
+
+	// 7. Fallo de chatbot en estado indexed -> 503 dependency_unavailable (nunca not_ready).
+	failChatbot = true
+	recDep := httptest.NewRecorder()
+	router.ServeHTTP(recDep, httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"Hola"}`)))
+	if recDep.Code != http.StatusServiceUnavailable || recDep.Header().Get("Retry-After") == "" || !strings.Contains(recDep.Body.String(), `"dependency_unavailable"`) {
+		t.Fatalf("expected 503 dependency_unavailable, got %d retry=%q body=%s", recDep.Code, recDep.Header().Get("Retry-After"), recDep.Body.String())
 	}
 }

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.sparse import csr_matrix, hstack
@@ -13,6 +14,7 @@ from sklearn.preprocessing import normalize
 from app.data.validation import MovieRecord
 
 logger = logging.getLogger(__name__)
+_QUERY_TOKEN_RE = re.compile(r"(?u)\b\w[\w-]*\b")
 
 
 def _token_list_text(values: tuple[str, ...], prefix: str = "") -> str:
@@ -70,11 +72,201 @@ def _build_tfidf_block(
 
 
 @dataclass
+class SearchIndex:
+    """In-memory L2-normalized TF-IDF search matrix and structured metadata filters."""
+
+    vocabulary: dict[str, int]
+    idf: np.ndarray            # shape (V,), float32
+    indptr: np.ndarray         # shape (N + 1,), int32
+    indices: np.ndarray        # shape (nnz,), int32
+    data: np.ndarray           # shape (nnz,), float32
+    movie_years: np.ndarray    # shape (N,), int32 (0 = unknown)
+    movie_genres: list[tuple[str, ...]]
+    matrix: csr_matrix = field(init=False, repr=False)
+    _genre_masks: dict[str, np.ndarray] = field(init=False, repr=False, default_factory=dict)
+
+    def __post_init__(self) -> None:
+        n_movies = len(self.movie_years)
+        n_terms = len(self.idf)
+        self.matrix = csr_matrix(
+            (self.data, self.indices, self.indptr),
+            shape=(n_movies, n_terms),
+            dtype=np.float32,
+        )
+
+    @classmethod
+    def empty(cls, n_movies: int = 0) -> "SearchIndex":
+        return cls(
+            vocabulary={},
+            idf=np.zeros(0, dtype=np.float32),
+            indptr=np.zeros(n_movies + 1, dtype=np.int32),
+            indices=np.zeros(0, dtype=np.int32),
+            data=np.zeros(0, dtype=np.float32),
+            movie_years=np.zeros(n_movies, dtype=np.int32),
+            movie_genres=[() for _ in range(n_movies)],
+        )
+
+    @classmethod
+    def fit(cls, movies: list[MovieRecord]) -> "SearchIndex":
+        n = len(movies)
+        years = np.array([int(m.year) if m.year is not None else 0 for m in movies], dtype=np.int32)
+        genres = [tuple(g.strip().lower() for g in m.genres if g.strip()) for m in movies]
+        if n == 0:
+            return cls.empty(0)
+
+        texts = [
+            " ".join(
+                part
+                for part in (
+                    m.title,
+                    m.title,
+                    " ".join(m.genres),
+                    " ".join(m.directors),
+                    " ".join(m.cast[:6]),
+                    " ".join(m.writers[:4]),
+                    m.plot,
+                )
+                if part
+            )
+            for m in movies
+        ]
+        if not any(texts):
+            return cls(
+                vocabulary={},
+                idf=np.zeros(0, dtype=np.float32),
+                indptr=np.zeros(n + 1, dtype=np.int32),
+                indices=np.zeros(0, dtype=np.int32),
+                data=np.zeros(0, dtype=np.float32),
+                movie_years=years,
+                movie_genres=genres,
+            )
+
+        vec = TfidfVectorizer(
+            max_features=50000,
+            min_df=1,
+            sublinear_tf=True,
+            lowercase=True,
+            token_pattern=r"(?u)\b\w[\w-]*\b",
+            dtype=np.float32,
+        )
+        try:
+            mat = vec.fit_transform(texts)
+        except ValueError:
+            mat = None
+
+        if mat is None or mat.shape[1] == 0:
+            return cls(
+                vocabulary={},
+                idf=np.zeros(0, dtype=np.float32),
+                indptr=np.zeros(n + 1, dtype=np.int32),
+                indices=np.zeros(0, dtype=np.int32),
+                data=np.zeros(0, dtype=np.float32),
+                movie_years=years,
+                movie_genres=genres,
+            )
+
+        norm_mat = normalize(mat, norm="l2", axis=1).astype(np.float32).tocsr()
+        vocab = {str(term): int(idx) for term, idx in vec.vocabulary_.items()}
+        idf = vec.idf_.astype(np.float32, copy=False)
+        return cls(
+            vocabulary=vocab,
+            idf=idf,
+            indptr=norm_mat.indptr.astype(np.int32, copy=False),
+            indices=norm_mat.indices.astype(np.int32, copy=False),
+            data=norm_mat.data.astype(np.float32, copy=False),
+            movie_years=years,
+            movie_genres=genres,
+        )
+
+    def _genre_mask(self, genre_norm: str) -> np.ndarray:
+        cached = self._genre_masks.get(genre_norm)
+        if cached is None:
+            cached = np.fromiter(
+                (genre_norm in gs for gs in self.movie_genres),
+                dtype=bool,
+                count=len(self.movie_genres),
+            )
+            self._genre_masks[genre_norm] = cached
+        return cached
+
+    def search(
+        self,
+        query: str,
+        wr_norm: np.ndarray,
+        popular_order: np.ndarray,
+        genre: str | None = None,
+        year_from: int | None = None,
+        year_to: int | None = None,
+        limit: int = 8,
+    ) -> list[tuple[int, float]]:
+        n = len(self.movie_years)
+        if n == 0 or limit <= 0:
+            return []
+
+        mask = np.ones(n, dtype=bool)
+        if genre:
+            mask &= self._genre_mask(genre.strip().lower())
+        if year_from is not None:
+            mask &= (self.movie_years >= year_from) & (self.movie_years > 0)
+        if year_to is not None:
+            mask &= (self.movie_years <= year_to) & (self.movie_years > 0)
+
+        q_clean = query.strip().lower()
+        if not q_clean:
+            results: list[tuple[int, float]] = []
+            for idx in popular_order:
+                m_idx = int(idx)
+                if not mask[m_idx]:
+                    continue
+                results.append((m_idx, float(wr_norm[m_idx])))
+                if len(results) >= limit:
+                    break
+            return results
+
+        if self.matrix.shape[1] == 0:
+            return []
+
+        counts: dict[int, int] = {}
+        for tok in _QUERY_TOKEN_RE.findall(q_clean):
+            col = self.vocabulary.get(tok)
+            if col is not None:
+                counts[col] = counts.get(col, 0) + 1
+        if not counts:
+            return []
+
+        cols = np.fromiter(counts.keys(), dtype=np.int32, count=len(counts))
+        tfs = np.array([1.0 + np.log(c) for c in counts.values()], dtype=np.float32)
+        weights = tfs * self.idf[cols]
+        norm = float(np.linalg.norm(weights))
+        if norm > 0.0:
+            weights = weights / np.float32(norm)
+
+        # Multiply only the active query columns for sub-millisecond scoring.
+        sims = (self.matrix[:, cols] @ weights).astype(np.float32, copy=False)
+        valid_mask = mask & (sims > 0.0)
+        cand_idx = np.flatnonzero(valid_mask)
+        if len(cand_idx) == 0:
+            return []
+
+        wr_f32 = wr_norm.astype(np.float32, copy=False)
+        cand_scores = np.float32(0.85) * np.clip(sims[cand_idx], 0.0, 1.0) + np.float32(0.15) * wr_f32[cand_idx]
+        take = min(limit, len(cand_idx))
+        if len(cand_idx) > take * 2:
+            part_pos = np.argpartition(-cand_scores, take)[:take]
+            order = part_pos[np.argsort(-cand_scores[part_pos], kind="stable")]
+        else:
+            order = np.argsort(-cand_scores, kind="stable")[:take]
+
+        return [(int(cand_idx[pos]), float(cand_scores[pos])) for pos in order]
+
+
+@dataclass
 class ContentModel:
     """Precomputed Top-K similar movies per item (int32 indices + float32 scores)."""
 
     similar_indices: np.ndarray  # shape (N, K), int32 (-1 padded if N-1 < K)
     similar_scores: np.ndarray   # shape (N, K), float32
+    search_index: SearchIndex | None = None
 
     @classmethod
     def fit(
@@ -87,10 +279,12 @@ class ContentModel:
         sim_weight: float = 0.85,
     ) -> "ContentModel":
         n = len(movies)
+        search_index = SearchIndex.fit(movies)
         if n == 0:
             return cls(
                 similar_indices=np.zeros((0, top_k), dtype=np.int32),
                 similar_scores=np.zeros((0, top_k), dtype=np.float32),
+                search_index=search_index,
             )
 
         genre_texts = [_token_list_text(m.genres, "g_") for m in movies]
@@ -127,7 +321,7 @@ class ContentModel:
                 others = [idx for idx in pop_order if idx != i][:k]
                 indices[i, : len(others)] = others
                 scores[i, : len(others)] = wr_norm[others]
-            return cls(similar_indices=indices, similar_scores=scores)
+            return cls(similar_indices=indices, similar_scores=scores, search_index=search_index)
 
         feature_matrix = normalize(hstack(valid_blocks, format="csr"), norm="l2", axis=1).astype(np.float32)
         feature_matrix_t = feature_matrix.T.tocsr()
@@ -137,7 +331,7 @@ class ContentModel:
         similar_scores = np.zeros((n, top_k), dtype=np.float32)
 
         if actual_k == 0:
-            return cls(similar_indices=similar_indices, similar_scores=similar_scores)
+            return cls(similar_indices=similar_indices, similar_scores=similar_scores, search_index=search_index)
 
         cand_k = min(max(candidate_k, actual_k), max(1, n - 1))
         wr_f32 = wr_norm.astype(np.float32, copy=False)
@@ -175,4 +369,4 @@ class ContentModel:
             "Content model trained",
             extra={"movies": n, "features": feature_matrix.shape[1], "top_k": actual_k},
         )
-        return cls(similar_indices=similar_indices, similar_scores=similar_scores)
+        return cls(similar_indices=similar_indices, similar_scores=similar_scores, search_index=search_index)

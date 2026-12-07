@@ -5,4 +5,5 @@ export const headerMessages = defineMessages({
   nav: { en: "Main", es: "Principal" },
   home: { en: "Home", es: "Inicio" },
   myReviews: { en: "My reviews", es: "Mis reseñas" },
+  assistant: { en: "Assistant", es: "Asistente" },
 });
