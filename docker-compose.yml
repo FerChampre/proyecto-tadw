@@ -124,6 +124,8 @@ services:
       RECOMMENDER_TIMEOUT_S: "2"
       AUDITOR_URL: http://auditor:8000
       AUDITOR_TIMEOUT_S: "5"
+      TRANSLATOR_URL: http://translator:8000
+      TRANSLATOR_TIMEOUT_S: "25"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -167,6 +169,7 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-openai_compatible}
       LLM_BASE_URL: http://ollama:11434/v1
       LLM_MODEL: *llm-model
+      LLM_TRANSLATION_MODEL: ${LLM_TRANSLATION_MODEL:-qwen2.5:0.5b}
       LLM_TIMEOUT_S: "60"
       # Reseñas por llamada al modelo. Con el contexto de 2048 tokens de ollama entran
       # hasta unas 12; para más, subir también OLLAMA_CONTEXT_LENGTH (ollama/Dockerfile).
@@ -219,6 +222,23 @@ services:
         condition: service_healthy
     networks: [app_net, data_net]
 
+  translator:
+    <<: *app
+    build: ./translator
+    environment:
+      <<: [*retry-env, *llm-batch]
+      LLM_ADAPTER_URL: http://llm-adapter:8000
+      LLM_ADAPTER_TIMEOUT_S: "60"
+      TRANSLATION_MAX_ITEMS: "100"
+      CACHE_DB_PATH: /data/cache/translations.db
+      CACHE_MAX_ENTRIES: "50000"
+    volumes:
+      - translator_cache:/data/cache
+    depends_on:
+      llm-adapter:
+        condition: service_started
+    networks: [app_net]
+
 # --- Redes (03 §8) ------------------------------------------------------------
 
 networks:
@@ -238,3 +258,4 @@ volumes:
   mongo_data:
   rabbitmq_data:
   recommender_model:
+  translator_cache:

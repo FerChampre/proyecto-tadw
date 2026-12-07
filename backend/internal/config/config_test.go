@@ -48,6 +48,12 @@ func TestLoadFromLookupDefaults(t *testing.T) {
 	if cfg.AuditorTimeout != 5*time.Second {
 		t.Fatalf("unexpected AuditorTimeout: %v", cfg.AuditorTimeout)
 	}
+	if cfg.TranslatorURL != "http://translator:8000" {
+		t.Fatalf("unexpected TranslatorURL: %s", cfg.TranslatorURL)
+	}
+	if cfg.TranslatorTimeout != 25*time.Second {
+		t.Fatalf("unexpected TranslatorTimeout: %v", cfg.TranslatorTimeout)
+	}
 }
 
 func TestLoadFromLookupOverridesAndTrimming(t *testing.T) {
@@ -62,6 +68,8 @@ func TestLoadFromLookupOverridesAndTrimming(t *testing.T) {
 		"RECOMMENDER_TIMEOUT_S": "3",
 		"AUDITOR_URL":           "http://auditor.local:8002/",
 		"AUDITOR_TIMEOUT_S":     "7",
+		"TRANSLATOR_URL":        "http://translator.local:8003/",
+		"TRANSLATOR_TIMEOUT_S":  "18",
 	}))
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
@@ -82,6 +90,9 @@ func TestLoadFromLookupOverridesAndTrimming(t *testing.T) {
 	if cfg.RecommenderTimeout != 3*time.Second {
 		t.Fatalf("expected 3s timeout, got %v", cfg.RecommenderTimeout)
 	}
+	if cfg.TranslatorURL != "http://translator.local:8003" || cfg.TranslatorTimeout != 18*time.Second {
+		t.Fatalf("unexpected translator config: %s, %v", cfg.TranslatorURL, cfg.TranslatorTimeout)
+	}
 }
 
 func TestLoadFromLookupInvalidValues(t *testing.T) {
@@ -99,6 +110,8 @@ func TestLoadFromLookupInvalidValues(t *testing.T) {
 		{"invalid catalog scheme", map[string]string{"CATALOG_API_URL": "ftp://catalog:8000"}},
 		{"missing recommender host", map[string]string{"RECOMMENDER_URL": "http://"}},
 		{"invalid auditor timeout", map[string]string{"AUDITOR_TIMEOUT_S": "not-an-int"}},
+		{"invalid translator url", map[string]string{"TRANSLATOR_URL": "ftp://translator:8000"}},
+		{"invalid translator timeout", map[string]string{"TRANSLATOR_TIMEOUT_S": "0"}},
 	}
 
 	for _, tc := range cases {

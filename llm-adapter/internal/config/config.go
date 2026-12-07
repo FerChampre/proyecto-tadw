@@ -32,14 +32,15 @@ const (
 
 // Config es la configuración ya validada.
 type Config struct {
-	Provider        string
-	BaseURL         string
-	Model           string
-	Timeout         time.Duration
-	BatchSize       int
-	ItemsPerCall    int
-	MaxConcurrency  int
-	RetryMaxBackoff time.Duration
+	Provider         string
+	BaseURL          string
+	Model            string
+	TranslationModel string
+	Timeout          time.Duration
+	BatchSize        int
+	ItemsPerCall     int
+	MaxConcurrency   int
+	RetryMaxBackoff  time.Duration
 }
 
 // Load lee la configuración de las variables de entorno del proceso.
@@ -67,6 +68,9 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.Model, err = stringValue(lookup, "LLM_MODEL", defaultModel); err != nil {
+		return Config{}, err
+	}
+	if cfg.TranslationModel, err = stringValue(lookup, "LLM_TRANSLATION_MODEL", cfg.Model); err != nil {
 		return Config{}, err
 	}
 	if cfg.Provider == ProviderOpenAI {

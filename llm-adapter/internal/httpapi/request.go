@@ -10,12 +10,22 @@ import (
 	"dcic-flix26/llm-adapter/internal/provider"
 )
 
-// MaxTextRunes es el largo máximo del texto que va al modelo: el máximo de una reseña
-// nueva (spec §4.1, RF-BE-04). Lo que pase se recorta.
+// MaxTextRunes es el largo máximo del texto que va al modelo en rating-inference: el
+// máximo de una reseña nueva (spec §4.1, RF-BE-04). Lo que pase se recorta.
 const MaxTextRunes = 2000
 
-// maxBodyBytes acota el cuerpo del pedido: 20 reseñas de 2.000 caracteres son unos 40 KB.
+// MaxTranslateTextRunes es el largo máximo del texto enviado al modelo para traducción.
+const MaxTranslateTextRunes = 4000
+
+// MaxPreserveTerms acota cuántos términos protegidos admite cada ítem de traducción.
+const MaxPreserveTerms = 20
+
+// maxBodyBytes acota el cuerpo del pedido: 20 reseñas/sinopsis entran cómodamente en 1 MiB.
 const maxBodyBytes = 1 << 20
+
+var translatableLanguages = map[string]struct{}{
+	"es": {},
+}
 
 // requestError es un pedido inválido: 400 con el campo que falló (03 §4.1).
 type requestError struct {
@@ -32,49 +42,115 @@ func invalidField(field, format string, args ...any) *requestError {
 // parseRequest lee y valida el cuerpo de POST /v1/rating-inference (spec §4.1). Los
 // campos que no están en el contrato se ignoran.
 func parseRequest(w http.ResponseWriter, r *http.Request, batchSize int) ([]provider.Item, *requestError) {
+	_, items, reqErr := parseEnvelopeAndItems(w, r, batchSize, MaxTextRunes, false)
+	if reqErr != nil {
+		return nil, reqErr
+	}
+	out := make([]provider.Item, len(items))
+	for i, it := range items {
+		out[i] = provider.Item{ID: it.ID, Text: it.Text}
+	}
+	return out, nil
+}
+
+// parseTranslateRequest lee y valida el cuerpo de POST /v1/translate.
+func parseTranslateRequest(w http.ResponseWriter, r *http.Request, batchSize int) (string, []provider.TranslationItem, *requestError) {
+	envelope, items, reqErr := parseEnvelopeAndItems(w, r, batchSize, MaxTranslateTextRunes, true)
+	if reqErr != nil {
+		return "", nil, reqErr
+	}
+	targetLang, ok := nonEmptyString(envelope["target_lang"])
+	if !ok {
+		return "", nil, invalidField("target_lang", "debe ser es")
+	}
+	if _, supported := translatableLanguages[targetLang]; !supported {
+		return "", nil, invalidField("target_lang", "idioma %q no soportado (se espera es)", targetLang)
+	}
+	return targetLang, items, nil
+}
+
+func parseEnvelopeAndItems(w http.ResponseWriter, r *http.Request, batchSize, maxRunes int, withPreserveTerms bool) (map[string]json.RawMessage, []provider.TranslationItem, *requestError) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
-		return nil, invalidField("body", "no se pudo leer o pasa de %d bytes", maxBodyBytes)
+		return nil, nil, invalidField("body", "no se pudo leer o pasa de %d bytes", maxBodyBytes)
 	}
 
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil || envelope == nil {
-		return nil, invalidField("body", "debe ser un objeto JSON")
+		return nil, nil, invalidField("body", "debe ser un objeto JSON")
 	}
 	var rawItems []json.RawMessage
 	if raw, ok := envelope["items"]; !ok || json.Unmarshal(raw, &rawItems) != nil || rawItems == nil {
-		return nil, invalidField("items", "debe ser una lista")
+		return nil, nil, invalidField("items", "debe ser una lista")
 	}
 	if len(rawItems) == 0 {
-		return nil, invalidField("items", "no puede estar vacía")
+		return nil, nil, invalidField("items", "no puede estar vacía")
 	}
 	if len(rawItems) > batchSize {
-		return nil, invalidField("items", "tiene %d reseñas y el máximo es LLM_BATCH_SIZE=%d", len(rawItems), batchSize)
+		return nil, nil, invalidField("items", "tiene %d elementos y el máximo es LLM_BATCH_SIZE=%d", len(rawItems), batchSize)
 	}
 
-	items := make([]provider.Item, len(rawItems))
+	items := make([]provider.TranslationItem, len(rawItems))
 	seen := make(map[string]int, len(rawItems))
 	for i, raw := range rawItems {
 		field := fmt.Sprintf("items[%d]", i)
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(raw, &fields) != nil || fields == nil {
-			return nil, invalidField(field, "debe ser un objeto")
+			return nil, nil, invalidField(field, "debe ser un objeto")
 		}
 		id, ok := nonEmptyString(fields["id"])
 		if !ok {
-			return nil, invalidField(field+".id", "debe ser un string no vacío")
+			return nil, nil, invalidField(field+".id", "debe ser un string no vacío")
 		}
 		if first, dup := seen[id]; dup {
-			return nil, invalidField(field+".id", "repite el id de items[%d]", first)
+			return nil, nil, invalidField(field+".id", "repite el id de items[%d]", first)
 		}
 		seen[id] = i
 		text, ok := nonEmptyString(fields["text"])
 		if !ok {
-			return nil, invalidField(field+".text", "debe ser un string con contenido")
+			return nil, nil, invalidField(field+".text", "debe ser un string con contenido")
 		}
-		items[i] = provider.Item{ID: id, Text: truncateRunes(text, MaxTextRunes)}
+
+		var preserveTerms []string
+		if withPreserveTerms {
+			var reqErr *requestError
+			preserveTerms, reqErr = parsePreserveTerms(fields["preserve_terms"], field+".preserve_terms")
+			if reqErr != nil {
+				return nil, nil, reqErr
+			}
+		}
+
+		items[i] = provider.TranslationItem{
+			ID:            id,
+			Text:          truncateRunes(text, maxRunes),
+			PreserveTerms: preserveTerms,
+		}
 	}
-	return items, nil
+	return envelope, items, nil
+}
+
+func parsePreserveTerms(raw json.RawMessage, field string) ([]string, *requestError) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var rawList []json.RawMessage
+	if json.Unmarshal(raw, &rawList) != nil || rawList == nil {
+		return nil, invalidField(field, "debe ser una lista de strings")
+	}
+	if len(rawList) > MaxPreserveTerms {
+		return nil, invalidField(field, "admite como máximo %d términos", MaxPreserveTerms)
+	}
+	terms := make([]string, 0, len(rawList))
+	for _, rawTerm := range rawList {
+		var term string
+		if json.Unmarshal(rawTerm, &term) != nil {
+			return nil, invalidField(field, "todos los elementos deben ser strings")
+		}
+		if clean := strings.TrimSpace(term); clean != "" {
+			terms = append(terms, clean)
+		}
+	}
+	return terms, nil
 }
 
 // nonEmptyString devuelve el string tal cual vino, si es un string con contenido

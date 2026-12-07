@@ -31,7 +31,7 @@ import {
   statusShape,
   userShape,
 } from "./support/schemas";
-import { expectShape, nonEmptyString } from "./support/shape";
+import { expectShape, nonEmptyString, object } from "./support/shape";
 
 /**
  * Nivel 4 (spec §14, F11): las respuestas reales del sistema, pedidas con las mismas funciones
@@ -66,11 +66,10 @@ describe("Estado, usuarios y géneros", () => {
     expect([ids[0], ids.at(-1)]).toEqual(["usr_0001", "usr_2000"]);
   });
 
-  it("C5: GET /api/genres → los 25 géneros del catálogo cerrado (01 §3.1.1)", async () => {
-    // Forma cruda: hoy son strings; el cliente acepta también pares (B8 revisa las dos formas).
-    const body = await apiFetch<{ items: string[] }>("/api/genres");
-    expectShape(body, itemsOf(nonEmptyString), "GET /api/genres");
-    expect([...body.items].sort()).toEqual([...CONTRACT_GENRES].sort());
+  it("C5: GET /api/genres → los 25 géneros del catálogo cerrado (01 §3.1.1, 05 §1)", async () => {
+    const body = await apiFetch<{ items: { value: string; label: string }[] }>("/api/genres");
+    expectShape(body, itemsOf(object({ value: nonEmptyString, label: nonEmptyString })), "GET /api/genres");
+    expect(body.items.map((item) => item.value).sort()).toEqual([...CONTRACT_GENRES].sort());
   });
 });
 

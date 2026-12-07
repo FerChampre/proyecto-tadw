@@ -20,11 +20,11 @@ La consume el frontend a través de su proxy. El backend es el único punto de e
 |---|---|---|
 | `GET /status` | `{ "state": "curation_finished", "features": { "vote": true, "recommendations": false } }`. `state` es `initializing`, `curation_started`, `curation_finished` o `indexed` ([02-maquina-de-estados.md](02-maquina-de-estados.md) §2). | — |
 | `GET /users` | `{ "items": [User] }`: los 2.000 usuarios, desde la lista del backend (D9). | — |
-| `GET /users/{user_id}/reviews?page=&page_size=` | `Page<PublicReview>`: las reseñas del usuario, ordenadas por `date` descendente (las `null` al final). | 400, 404 |
-| `GET /genres` | `{ "items": [{ "value": "Action", "label": "Acción" }, …] }`: el catálogo cerrado de 25 géneros, con la etiqueta en el idioma de la cookie `lang` (§1.1). `value` es el que se usa para filtrar. **Pendiente en el backend**: hoy devuelve `{ "items": ["Action", …] }`, y el frontend acepta las dos formas. | — |
+| `GET /users/{user_id}/reviews?page=&page_size=` | `Page<PublicReview>`: las reseñas del usuario, ordenadas por `date` descendente (las `null` al final). Con `comment` traducido si `lang=es` (§1.1); emite `Content-Language` y `Vary: Cookie`. | 400, 404 |
+| `GET /genres` | `{ "items": [{ "value": "Action", "label": "Acción" }, …] }`: el catálogo cerrado de 25 géneros, con la etiqueta en el idioma de la cookie `lang` (§1.1) y `Vary: Cookie`. `value` es el que se usa para filtrar. | — |
 | `GET /movies?q=&genre=&page=&page_size=` | `Page<MovieSummary>` | 400 |
-| `GET /movies/{movie_id}` | `MovieDetail` | 400, 404 |
-| `GET /movies/{movie_id}/reviews?page=&page_size=` | `Page<PublicReview>` | 400, 404 |
+| `GET /movies/{movie_id}` | `MovieDetail`: `plot` y `fullplot` traducidos si `lang=es` (§1.1, conservando `title` intacto); emite `Content-Language` y `Vary: Cookie`. | 400, 404 |
+| `GET /movies/{movie_id}/reviews?page=&page_size=` | `Page<PublicReview>`: `comment` traducido si `lang=es` (§1.1); emite `Content-Language` y `Vary: Cookie`. | 400, 404 |
 | `POST /movies/{movie_id}/reviews` | `202 { "message_id": "…" }` | 400, 404, 503 `not_ready`, 503 `dependency_unavailable` |
 | `GET /users/{user_id}/recommendations?limit=` | `{ "strategy": "personalized" \| "popular_fallback", "items": [MovieSummary + "score"] }` | 400, 404, 503 `not_ready`, 503 `dependency_unavailable` |
 | `GET /movies/{movie_id}/similar?limit=` | `{ "items": [MovieSummary + "score"] }` | 400, 404, 503 `not_ready`, 503 `dependency_unavailable` |
@@ -33,7 +33,7 @@ La consume el frontend a través de su proxy. El backend es el único punto de e
 
 - **`POST /movies/{movie_id}/reviews`** recibe `{ "user_id": "usr_0042", "rating": 4, "comment": "…" }`. El backend valida los campos, verifica que la película exista en `catalog-api`, completa `user_name` y `user_email` desde su lista y publica `review.submitted` ([04-mensajes.md](04-mensajes.md) §5.2). Responde `202` cuando el broker confirma.
 - **Usuarios inexistentes** (regla de [03-convenciones.md](03-convenciones.md) §4.1): el backend valida el `user_id` contra su lista. En las rutas `/users/{user_id}/...`, un formato inválido es `400` y un usuario que no está en la lista es `404`. En el `POST` de reseñas el `user_id` viene en el cuerpo, así que un usuario que no está en la lista es `400`. Como el backend filtra antes, `catalog-api` y el `recommender` solo reciben usuarios válidos.
-- **Habilitación según el estado** ([02-maquina-de-estados.md](02-maquina-de-estados.md) §7): votos desde `curation_finished` y recomendaciones en `indexed`. Antes de eso responde `503 not_ready` con `details.state`.
+- **Habilitación según el estado** ([02-maquina-de-estados.md](02-maquina-de-estados.md) §7): votos y traducción desde `curation_finished` (antes la lectura de ficha/reseñas degrada a `200 Content-Language: en`) y recomendaciones en `indexed`. Antes de habilitarse, votos y recomendaciones responden `503 not_ready` con `details.state`.
 - **`/status`**: el frontend lo consulta **cada 3 segundos** hasta que `state` es `indexed`, y después cada 30 segundos. `features` sale solo del estado: `recommendations: true` no garantiza que el recomendador ya haya cargado su modelo (ver el punto siguiente).
 - **Recomendaciones**: el backend pide los IDs al `recommender`, los completa con `catalog-api` (`GET /v1/movies?ids=…`) y devuelve la `strategy` que eligió el recomendador, para que el frontend pueda titular la sección (por ejemplo, "Populares" en vez de "Recomendadas para vos" con `popular_fallback`). Si el recomendador falla, ya sea porque no responde dentro del timeout o porque responde `503` (pasa mientras carga el modelo en un warm start, aunque el estado ya sea `indexed`), el backend responde `503 dependency_unavailable` con `Retry-After` y el frontend muestra la sección como "cargando". **No reenvía el `503 not_ready` del recomendador**: su `details.state` diría `indexed` y el frontend no podría distinguirlo de un bloqueo por estado.
 
@@ -41,27 +41,24 @@ La consume el frontend a través de su proxy. El backend es el único punto de e
 
 Lo agregó el frontend el 2026-12-06 para la traducción de contenidos (RF-LLM-01). Detalle del lado del frontend: [frontend/cambios/01-idiomas-y-rediseno/spec.md](../../frontend/cambios/01-idiomas-y-rediseno/spec.md) §4 y §9.
 
-**Pendiente en el backend:** hoy ignora la cookie, responde todo en inglés y no manda `Content-Language`. El frontend ya funciona así y muestra "Se muestra en inglés…" donde corresponde.
-
 - **El idioma va en la cookie `lang`**, no en la query ni en el cuerpo.
-  - La escribe el frontend cuando el usuario elige el idioma, y el navegador la manda sola en todos los pedidos a `/api`, incluidos los `POST`.
+  - La escribe el frontend cuando el usuario elige el idioma, y el navegador la manda sola en todos los pedidos a `/api`, incluidos los `POST`. El backend lee la **primera** cookie `lang`.
   - Sin la cookie, todo va en inglés, como está guardado.
   - Con `lang=es`, los textos traducibles van en español, si se pueden traducir.
-  - Cualquier otro valor se trata como inglés, sin error: es una preferencia, no un parámetro del pedido.
+  - Cualquier otro valor se trata silenciosamente como inglés, sin error: es una preferencia, no un parámetro del pedido.
 - **Qué se traduce:**
   - `plot` y `fullplot` de `MovieDetail`;
   - `comment` de `PublicReview`, en las reseñas de la película y en las del usuario;
-  - las etiquetas (`label`) de `GET /genres`. Son fijas: conviene tenerlas escritas, no generarlas con el LLM.
+  - las etiquetas (`label`) de `GET /genres`, con mapa estático fijo en español (sin llamar al LLM).
 - **Qué no se traduce:**
   - identificadores;
   - títulos y nombres propios: `title`, `cast`, `directors`, `writers`, `user_name`;
   - valores de vocabulario cerrado: `genres` en las vistas de películas (siguen siendo valores, que el frontend muestra con la etiqueta de `GET /genres`), `type`, `rated`, `state`, `strategy`, `category`, `action`, `source`, `rating_source`;
   - los datos de auditoría (`before`, `after`, `justification`), que son evidencia;
   - `error.message`, que el frontend no muestra.
-- **`Content-Language`:** las respuestas con texto traducible (ficha y reseñas) lo llevan con el idioma en que se mandó el contenido. Vale `es` si todos esos textos están en español, y `en` si alguno se devolvió en el original. Conviene sumar `Vary: Cookie`.
-- **Una lectura nunca falla por la traducción.** Si el LLM no responde a tiempo, se devuelve el original con `Content-Language: en`. Durante el cold start, el `llm-adapter` está ocupado infiriendo notas.
-- **Las traducciones se guardan** por documento, campo e idioma. Traducir con el modelo local en cada pedido tarda segundos, y el proxy del frontend corta a los 30 s.
-- La traducción la hace el `llm-adapter`, con un endpoint nuevo (§5) que llama el backend.
+- **`Content-Language` y `Vary: Cookie`:** las respuestas con texto libre traducible (`GET /movies/{movie_id}`, `GET /movies/{movie_id}/reviews`, `GET /users/{user_id}/reviews`) llevan `Content-Language: es` solo si todos esos textos quedaron en español, o `en` si está en inglés o alguno falló/degradó; además, todas las rutas dependientes de la cookie (`GET /genres`, ficha y reseñas) emiten `Vary: Cookie` (las rutas independientes de ella no la emiten).
+- **Una lectura nunca falla por la traducción.** Si el traductor/LLM no responde dentro de `TRANSLATOR_TIMEOUT_S` (`25` s, por debajo de los `30` s del proxy nginx) o devuelve algún ítem con error, se devuelve el original completo con `Content-Language: en` sin mezclar idiomas. Durante el cold start, el `llm-adapter` está ocupado infiriendo notas y `backend` omite traducir hasta `curation_finished`.
+- **Las traducciones se guardan** en caché persistente (`translator` con SQLite WAL, §6) por contenido, términos e idioma, y `llm-adapter` resuelve cada texto nuevo en `POST /v1/translate` (§5).
 
 ---
 
@@ -123,6 +120,7 @@ Responde en todos los estados. Durante la curación muestra lo procesado hasta e
 | Método y ruta | Descripción |
 |---|---|
 | `POST /v1/rating-inference` | Infiere la calificación de reseñas a partir del texto. |
+| `POST /v1/translate` | Traduce hasta `LLM_BATCH_SIZE` textos al español (`target_lang: "es"`) respetando términos de `preserve_terms` presentes en el texto. |
 
 Pedido: de 1 a `LLM_BATCH_SIZE` reseñas por llamada (por defecto 20; ver la configuración).
 
@@ -149,9 +147,20 @@ Respuesta `200`: un resultado por cada `id`, en cualquier orden.
 |---|---|
 | `LLM_PROVIDER` | `openai_compatible` (por defecto): el modelo local servido por Ollama, con su API compatible con OpenAI. `fake`: determinista, sin LLM, para desarrollo y tests. |
 | `LLM_BASE_URL`, `LLM_MODEL` | `http://ollama:11434/v1` y el modelo local. |
-| `LLM_BATCH_SIZE` | Máximo de reseñas por pedido. Es la misma variable con la que el sanitizador arma sus lotes: se define una sola vez en el compose. |
-| `LLM_ITEMS_PER_CALL`, `LLM_MAX_CONCURRENCY` | Internas del adaptador: reseñas por llamada al modelo y llamadas en curso a la vez entre todos los pedidos (igual a los slots de Ollama). El adaptador atiende pedidos concurrentes. |
+| `LLM_TRANSLATION_MODEL` | Opcional: modelo usado en `POST /v1/translate` (por defecto igual a `LLM_MODEL`). |
+| `LLM_BATCH_SIZE` | Máximo de reseñas o textos por pedido. Es la misma variable con la que el sanitizador arma sus lotes: se define una sola vez en el compose. |
+| `LLM_ITEMS_PER_CALL`, `LLM_MAX_CONCURRENCY` | Internas del adaptador: reseñas por llamada al modelo y llamadas en curso a la vez entre todos los pedidos y tareas (`/v1/rating-inference` y `/v1/translate` comparten el mismo semáforo, igual a los slots de Ollama). |
 
 **Solo hay un modelo local**, servido por el servicio `ollama` del compose: no hay proveedores remotos ni API keys, y ni el adaptador ni Ollama tienen salida a internet (03 §8). El detalle está en [llm-adapter/spec.md](../../llm-adapter/spec.md).
 
-Si más adelante implementan las funciones opcionales con LLM (traducción o chat, RF-LLM), se agregan como nuevos endpoints de este servicio.
+Si más adelante implementan la función opcional restante con LLM (chat cinéfilo, RF-LLM-02), se agrega como nuevo endpoint de este servicio.
+
+---
+
+## 6. `translator` (`/v1`, interno)
+
+Microservicio en Go 1.24 (`app_net`) encargado de la traducción dinámica (`RF-LLM-01`) con caché persistente SQLite WAL en volumen local (`translator_cache:/data/cache`), deduplicación intra-lote y deduplicación concurrente (`singleflight`). No accede a MongoDB ni tiene visibilidad sobre `ollama`/`llm_net`.
+
+| Método y ruta | Descripción |
+|---|---|
+| `POST /v1/translate` | Recibe `{"target_lang", "items": [{"id", "text", "preserve_terms"}]}` (`target_lang` en `{en, es}`, hasta `TRANSLATION_MAX_ITEMS`) y devuelve `{"target_lang", "items": [{"id", "text", "cached", "error"}]}`. Para `en` hace bypass directo sin tocar caché ni `llm-adapter`. Solo cachea traducciones válidas (`error: null`) con política LRU (`CACHE_MAX_ENTRIES`, por defecto `50000`). |

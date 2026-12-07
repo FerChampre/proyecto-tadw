@@ -21,6 +21,13 @@ type Output struct {
 	Justification json.RawMessage
 }
 
+// TranslationItem es un texto a traducir con términos opcionales a preservar intactos.
+type TranslationItem struct {
+	ID            string
+	Text          string
+	PreserveTerms []string
+}
+
 // Provider infiere la nota de un grupo de reseñas con una sola llamada al modelo.
 //
 // Devuelve una salida por ítem, en el mismo orden. Los errores se clasifican con
@@ -28,6 +35,13 @@ type Output struct {
 // devuelve el error del contexto.
 type Provider interface {
 	Infer(ctx context.Context, items []Item) ([]Output, error)
+}
+
+// TranslationProvider traduce un texto individual al idioma destino indicado.
+//
+// Los errores se clasifican igual que Provider (ErrUnavailable, ErrUnreadable, ErrConfig).
+type TranslationProvider interface {
+	Translate(ctx context.Context, targetLang string, item TranslationItem) (string, error)
 }
 
 var (

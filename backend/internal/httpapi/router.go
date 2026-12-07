@@ -18,6 +18,7 @@ type Dependencies struct {
 	CatalogClient     clients.CatalogClient
 	RecommenderClient clients.RecommenderClient
 	AuditorClient     clients.AuditorClient
+	TranslatorClient  clients.TranslatorClient
 	ReviewPublisher   messaging.ReviewSubmittedPublisher
 	Logger            *slog.Logger
 }
@@ -28,6 +29,7 @@ type server struct {
 	catalogClient     clients.CatalogClient
 	recommenderClient clients.RecommenderClient
 	auditorClient     clients.AuditorClient
+	translatorClient  clients.TranslatorClient
 	reviewPublisher   messaging.ReviewSubmittedPublisher
 	logger            *slog.Logger
 }
@@ -41,6 +43,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		catalogClient:     deps.CatalogClient,
 		recommenderClient: deps.RecommenderClient,
 		auditorClient:     deps.AuditorClient,
+		translatorClient:  deps.TranslatorClient,
 		reviewPublisher:   deps.ReviewPublisher,
 		logger:            deps.Logger,
 	}
