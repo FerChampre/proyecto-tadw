@@ -16,10 +16,12 @@ import (
 
 // Stats resume un pedido para el log (spec §8).
 type Stats struct {
-	Calls      int // llamadas al modelo
-	Invalid    int // ítems con invalid_output
-	Truncated  int // justificaciones recortadas
-	Unreadable int // llamadas cuya respuesta no se pudo interpretar
+	Calls       int // llamadas al modelo local
+	RemoteCalls int // llamadas al modelo remoto (0 o 1 por pedido)
+	LocalItems  int // ítems resueltos por el modelo local, sea por respaldo o porque el remoto no estaba disponible
+	Invalid     int // ítems con invalid_output
+	Truncated   int // justificaciones recortadas
+	Unreadable  int // llamadas cuya respuesta no se pudo interpretar
 }
 
 // Service es compartido por todos los pedidos: el semáforo es global (spec A9).
@@ -29,6 +31,11 @@ type Service struct {
 	timeout      time.Duration
 	sem          *concurrency.Semaphore
 	logger       *slog.Logger
+
+	// Modelo remoto (opcional, ver EnableRemote). Si remote es nil, todo va al local.
+	remote        provider.Provider
+	remoteTimeout time.Duration
+	gate          *remoteGate
 }
 
 // New arma el servicio con un semáforo propio de capacidad maxConcurrency.
@@ -50,11 +57,129 @@ func NewWithSemaphore(p provider.Provider, itemsPerCall int, sem *concurrency.Se
 	}
 }
 
+// EnableRemote activa el modelo remoto: Infer lo llama primero, con una sola llamada por
+// pedido, y usa el modelo local como respaldo. dailyLimit son los pedidos por día y rpm
+// los pedidos por minuto que se le mandan como máximo.
+func (s *Service) EnableRemote(p provider.Provider, timeout time.Duration, dailyLimit, rpm int) {
+	s.remote = p
+	s.remoteTimeout = timeout
+	s.gate = newRemoteGate(dailyLimit, rpm, s.logger)
+}
+
 // Infer devuelve un resultado por ítem, en el mismo orden (spec §4.2).
+//
+// Con el modelo remoto activo, intenta primero con él: una sola llamada con todo el
+// pedido, que no usa el semáforo (es de los slots de ollama). Si el remoto falla, no
+// está disponible o ya no tiene cuota, el pedido completo va a InferLocal; si responde
+// pero algunos ítems vuelven inválidos, solo esos van a InferLocal.
 //
 // Errores: provider.ErrUnavailable (el pedido es 503), provider.ErrConfig (500) o el
 // error del contexto si el pedido se canceló desde afuera.
 func (s *Service) Infer(ctx context.Context, items []provider.Item) ([]Result, Stats, error) {
+	if s.remote == nil {
+		return s.InferLocal(ctx, items)
+	}
+	allowed, err := s.gate.acquire(ctx)
+	if err != nil {
+		return nil, Stats{}, err
+	}
+	if !allowed {
+		return s.inferLocalOnly(ctx, items)
+	}
+
+	results, stats, err := s.inferRemote(ctx, items)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, stats, ctx.Err() // lo canceló el cliente: sin respaldo
+		}
+		s.logger.Warn("el modelo remoto falló: el pedido va al modelo local", "items", len(items), "err", err.Error())
+		s.gate.failure(err)
+		local, localStats, localErr := s.inferLocalOnly(ctx, items)
+		localStats.RemoteCalls = stats.RemoteCalls
+		return local, localStats, localErr
+	}
+
+	// Los ítems que el remoto devolvió inválidos se reintentan en el modelo local.
+	var retry []int
+	for i, result := range results {
+		if result.Error != nil {
+			retry = append(retry, i)
+		}
+	}
+	if len(retry) == 0 {
+		return results, stats, nil
+	}
+	retryItems := make([]provider.Item, len(retry))
+	for j, i := range retry {
+		retryItems[j] = items[i]
+	}
+	local, localStats, localErr := s.InferLocal(ctx, retryItems)
+	if localErr != nil {
+		if ctx.Err() != nil {
+			return nil, stats, ctx.Err()
+		}
+		// Los demás ítems están bien: se dejan estos como invalid_output y no se falla todo.
+		s.logger.Warn("el modelo local no pudo reintentar los ítems inválidos del remoto",
+			"items", len(retry), "err", localErr.Error())
+		stats.LocalItems = len(retry)
+		return results, stats, nil
+	}
+	for j, i := range retry {
+		results[i] = local[j]
+	}
+	stats.Calls += localStats.Calls
+	stats.Truncated += localStats.Truncated
+	stats.Unreadable += localStats.Unreadable
+	stats.Invalid = stats.Invalid - len(retry) + localStats.Invalid
+	stats.LocalItems = len(retry)
+	return results, stats, nil
+}
+
+// inferLocalOnly resuelve el pedido completo en el modelo local y lo anota en Stats.
+func (s *Service) inferLocalOnly(ctx context.Context, items []provider.Item) ([]Result, Stats, error) {
+	results, stats, err := s.InferLocal(ctx, items)
+	stats.LocalItems = len(items)
+	return results, stats, err
+}
+
+// inferRemote hace la llamada al modelo remoto con todo el pedido y valida cada salida.
+func (s *Service) inferRemote(ctx context.Context, items []provider.Item) (results []Result, stats Stats, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = fmt.Errorf("panic en la llamada al modelo remoto: %v", value)
+		}
+	}()
+	callCtx, cancel := context.WithTimeout(ctx, s.remoteTimeout)
+	defer cancel()
+	stats.RemoteCalls = 1
+	outputs, err := s.remote.Infer(callCtx, items)
+	if err != nil {
+		return nil, stats, err
+	}
+	if len(outputs) != len(items) {
+		return nil, stats, errors.Join(provider.ErrConfig, errors.New("el proveedor remoto devolvió otra cantidad de salidas"))
+	}
+	results = make([]Result, len(items))
+	for i, item := range items {
+		result, truncated := validate(item.ID, outputs[i])
+		results[i] = result
+		if result.Error != nil {
+			stats.Invalid++
+		}
+		if truncated {
+			stats.Truncated++
+		}
+	}
+	return results, stats, nil
+}
+
+// InferLocal resuelve el pedido solo con el modelo local: lo divide en llamadas de
+// itemsPerCall ítems, limitadas por el semáforo global. Devuelve un resultado por ítem,
+// en el mismo orden (spec §4.2).
+//
+// Errores: provider.ErrUnavailable (el pedido es 503), provider.ErrConfig (500) o el
+// error del contexto si el pedido se canceló desde afuera.
+func (s *Service) InferLocal(ctx context.Context, items []provider.Item) ([]Result, Stats, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

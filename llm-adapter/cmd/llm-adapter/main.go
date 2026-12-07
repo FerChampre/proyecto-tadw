@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // la imagen alpine no trae zonas horarias y la cuota diaria usa America/Los_Angeles
 
 	"dcic-flix26/llm-adapter/internal/concurrency"
 	"dcic-flix26/llm-adapter/internal/config"
@@ -58,6 +59,10 @@ func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer,
 	}
 	sem := concurrency.NewSemaphore(cfg.MaxConcurrency)
 	service := inference.NewWithSemaphore(inferProv, cfg.ItemsPerCall, sem, cfg.Timeout, logger)
+	if cfg.RemoteEnabled() {
+		remote := provider.NewGemini(cfg.RemoteBaseURL, cfg.RemoteModel, cfg.RemoteAPIKey)
+		service.EnableRemote(remote, cfg.RemoteTimeout, cfg.RemoteDailyLimit, cfg.RemoteRPM)
+	}
 	transService := translation.New(transProv, sem, cfg.Timeout, logger)
 
 	server := &http.Server{
@@ -75,7 +80,10 @@ func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer,
 	logger.Info("llm-adapter escuchando", "port", config.Port, "provider", cfg.Provider,
 		"model", cfg.Model, "translation_model", cfg.TranslationModel, "batch_size", cfg.BatchSize,
 		"items_per_call", cfg.ItemsPerCall, "max_concurrency", cfg.MaxConcurrency,
-		"timeout_s", int(cfg.Timeout.Seconds()))
+		"timeout_s", int(cfg.Timeout.Seconds()),
+		"remote_enabled", cfg.RemoteEnabled(), "remote_model", cfg.RemoteModel,
+		"remote_timeout_s", int(cfg.RemoteTimeout.Seconds()),
+		"daily_limit", cfg.RemoteDailyLimit, "rpm", cfg.RemoteRPM)
 	if cfg.Provider == config.ProviderOpenAI {
 		go warmUp(ctx, service, cfg.RetryMaxBackoff, logger)
 	}
@@ -116,7 +124,8 @@ func warmUp(ctx context.Context, service *inference.Service, maxBackoff time.Dur
 	backoff := time.Second
 	for {
 		start := time.Now()
-		_, _, err := service.Infer(ctx, []provider.Item{{ID: "warm-up", Text: "A great movie."}})
+		// InferLocal: el calentamiento es de ollama y no debe gastar cuota del remoto.
+		_, _, err := service.InferLocal(ctx, []provider.Item{{ID: "warm-up", Text: "A great movie."}})
 		switch {
 		case err == nil:
 			logger.Info("modelo cargado", "duration_ms", time.Since(start).Milliseconds())

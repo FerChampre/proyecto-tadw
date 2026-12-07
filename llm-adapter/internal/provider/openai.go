@@ -12,24 +12,29 @@ import (
 	"strings"
 )
 
-// Instrucciones al modelo. En inglés, porque los modelos chicos las siguen mejor; la
-// justificación se pide en español, pero el idioma no se valida (spec A5).
+// Instrucciones al modelo, compartidas por ollama y Gemini. En inglés, porque los
+// modelos chicos las siguen mejor; la justificación se pide en español, pero el idioma
+// no se valida (spec A5). Se pide una sola oración completa y sin comillas: bajo la
+// gramática de ollama, una comilla sin escapar cierra el string en mitad de la frase.
 const systemPrompt = "You rate movie reviews. For each numbered review, return under its number " +
 	"a rating from 1 (very negative) to 5 (very positive) and a short justification " +
-	"in Spanish (at most 12 words) explaining the rating."
+	"in Spanish explaining the rating. The justification must be a single complete " +
+	"sentence ending in a period, at most 18 words and under 120 characters. " +
+	"Never use double quotes and never quote the review: paraphrase it."
 
 // MaxJustificationChars es el largo máximo que el esquema le permite al modelo. Acota
 // cuánto puede escribir, y con eso cuánto tarda una llamada: la justificación es la
-// mayor parte de la salida. Con 80 en vez de 120, cada reseña tarda un 30 % menos y
-// la nota es igual de coherente (BENCHMARK.md). Queda por debajo de los 300 caracteres
-// de la spec, que igual se validan después (spec §4.3).
-const MaxJustificationChars = 80
+// mayor parte de la salida. Con 80 caracteres, el tope cortaba más de la mitad de las
+// frases en mitad de una palabra; 120 alcanza para una oración de hasta 18 palabras.
+// Queda por debajo de los 300 caracteres de la spec, que igual se validan después
+// (spec §4.3).
+const MaxJustificationChars = 120
 
 // Tokens que se le permiten al modelo por reseña, más un margen fijo (plan §4.1). El
 // esquema ya acota la salida; este límite es la última defensa contra una respuesta
 // que no termina.
 const (
-	maxTokensPerItem = 80
+	maxTokensPerItem = 120
 	maxTokensBase    = 40
 
 	minTranslateTokens = 256
@@ -155,16 +160,11 @@ func (o *OpenAI) doChatCompletion(ctx context.Context, chatReq chatRequest) (str
 }
 
 func (o *OpenAI) request(items []Item) chatRequest {
-	var user strings.Builder
-	for i, item := range items {
-		// Una reseña por línea: los saltos de línea del texto pasan a espacios.
-		fmt.Fprintf(&user, "%d. %s\n", i+1, strings.Join(strings.Fields(item.Text), " "))
-	}
 	return chatRequest{
 		Model: o.model,
 		Messages: []chatMessage{
 			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: user.String()},
+			{Role: "user", Content: numberedReviews(items)},
 		},
 		Temperature: 0,
 		MaxTokens:   maxTokensPerItem*len(items) + maxTokensBase,
@@ -173,6 +173,17 @@ func (o *OpenAI) request(items []Item) chatRequest {
 			JSONSchema: jsonSchema{Name: "ratings", Strict: true, Schema: Schema(len(items))},
 		},
 	}
+}
+
+// numberedReviews arma el texto del usuario: una reseña numerada por línea. Lo usan
+// todos los proveedores de inferencia.
+func numberedReviews(items []Item) string {
+	var user strings.Builder
+	for i, item := range items {
+		// Una reseña por línea: los saltos de línea del texto pasan a espacios.
+		fmt.Fprintf(&user, "%d. %s\n", i+1, strings.Join(strings.Fields(item.Text), " "))
+	}
+	return user.String()
 }
 
 func (o *OpenAI) translateRequest(langName string, item TranslationItem) chatRequest {

@@ -43,7 +43,9 @@ func validate(id string, out provider.Output) (Result, bool) {
 	if justification == "" {
 		return invalid(id), false
 	}
+	justification, cutByCap := trimCappedJustification(justification)
 	justification, truncated := truncateJustification(justification)
+	truncated = truncated || cutByCap
 	return Result{ID: id, Rating: &rating, Justification: &justification}, truncated
 }
 
@@ -72,4 +74,33 @@ func truncateJustification(text string) (string, bool) {
 		}
 	}
 	return strings.TrimRightFunc(string(cut), unicode.IsSpace), true
+}
+
+// trimCappedJustification arregla una justificación que chocó contra el tope del
+// esquema. Con maxLength, ollama obliga al modelo a cerrar el string en ese carácter,
+// aunque esté en mitad de una palabra: un texto de MaxJustificationChars runas o más que
+// no termina en . ! ? se considera cortado. Se recorta en el último fin de oración si
+// está en la segunda mitad; si no, en el último espacio, sin ,;: finales y con "…".
+func trimCappedJustification(text string) (string, bool) {
+	runes := []rune(text)
+	if len(runes) < provider.MaxJustificationChars || strings.ContainsRune(".!?", runes[len(runes)-1]) {
+		return text, false
+	}
+	for i := len(runes) - 1; i >= len(runes)/2; i-- {
+		if strings.ContainsRune(".!?", runes[i]) {
+			return string(runes[:i+1]), true
+		}
+	}
+	for i := len(runes) - 1; i > 0; i-- {
+		if unicode.IsSpace(runes[i]) {
+			cut := strings.TrimRightFunc(string(runes[:i]), func(r rune) bool {
+				return unicode.IsSpace(r) || strings.ContainsRune(",;:", r)
+			})
+			if cut == "" {
+				break
+			}
+			return cut + "…", true
+		}
+	}
+	return text, false // una sola palabra larga: no hay dónde cortar
 }

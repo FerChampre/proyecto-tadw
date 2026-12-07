@@ -272,3 +272,202 @@ func TestSplit(t *testing.T) {
 		}
 	}
 }
+
+// --- Modelo remoto -----------------------------------------------------------
+
+// newRemoteService arma un servicio con un local y un remoto de test. El RPM es tan
+// alto que la espera entre llamadas es de un milisegundo.
+func newRemoteService(local, remote provider.Provider, dailyLimit int) *Service {
+	service := newService(local, 5, 4, time.Second)
+	service.EnableRemote(remote, time.Second, dailyLimit, 60000)
+	return service
+}
+
+func TestRemotoOK_UnaSolaLlamadaYNingunaLocal(t *testing.T) {
+	local, remote := &scripted{}, &scripted{}
+	results, stats, err := newRemoteService(local, remote, 500).Infer(context.Background(), makeItems(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertValidInOrder(t, results, 20)
+	if remote.calls.Load() != 1 || local.calls.Load() != 0 {
+		t.Fatalf("llamadas: remoto %d, local %d", remote.calls.Load(), local.calls.Load())
+	}
+	if stats.RemoteCalls != 1 || stats.LocalItems != 0 || stats.Calls != 0 || stats.Invalid != 0 {
+		t.Fatalf("stats %+v", stats)
+	}
+}
+
+func TestRemotoConError_RespaldoLocalDivididoYPausa(t *testing.T) {
+	for name, remoteErr := range map[string]error{
+		"no disponible": provider.ErrUnavailable,
+		"ilegible":      provider.ErrUnreadable,
+		"configuración": provider.ErrConfig,
+		"cuota":         &provider.QuotaError{},
+	} {
+		local := &scripted{}
+		remote := &scripted{respond: func(context.Context, []provider.Item) ([]provider.Output, error) {
+			return nil, fmt.Errorf("%w: falla de test", remoteErr)
+		}}
+		service := newRemoteService(local, remote, 500)
+		results, stats, err := service.Infer(context.Background(), makeItems(20))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		assertValidInOrder(t, results, 20)
+		if local.calls.Load() != 4 || stats.Calls != 4 || stats.LocalItems != 20 || stats.RemoteCalls != 1 {
+			t.Fatalf("%s: local %d, stats %+v", name, local.calls.Load(), stats)
+		}
+
+		// El remoto quedó en pausa: el pedido siguiente va directo al local.
+		results, stats, err = service.Infer(context.Background(), makeItems(20))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		assertValidInOrder(t, results, 20)
+		if remote.calls.Load() != 1 || stats.RemoteCalls != 0 || stats.LocalItems != 20 {
+			t.Fatalf("%s: remoto %d, stats %+v", name, remote.calls.Load(), stats)
+		}
+	}
+}
+
+func TestRemotoConItemsInvalidos_SoloEsosVanAlLocal(t *testing.T) {
+	var localIDs []string
+	local := &scripted{respond: func(_ context.Context, items []provider.Item) ([]provider.Output, error) {
+		for _, item := range items {
+			localIDs = append(localIDs, item.ID)
+		}
+		return validOutputs(items), nil
+	}}
+	remote := &scripted{respond: func(_ context.Context, items []provider.Item) ([]provider.Output, error) {
+		outs := validOutputs(items)
+		outs[2].Rating = []byte("7")
+		outs[7].Justification = nil
+		return outs, nil
+	}}
+	results, stats, err := newRemoteService(local, remote, 500).Infer(context.Background(), makeItems(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertValidInOrder(t, results, 10)
+	if fmt.Sprint(localIDs) != "[r2 r7]" {
+		t.Fatalf("al local fueron %v", localIDs)
+	}
+	if stats.RemoteCalls != 1 || stats.LocalItems != 2 || stats.Calls != 1 || stats.Invalid != 0 {
+		t.Fatalf("stats %+v", stats)
+	}
+}
+
+func TestRemotoConItemsInvalidos_SiElLocalFallaSeConservanLosDemas(t *testing.T) {
+	local := &scripted{respond: func(context.Context, []provider.Item) ([]provider.Output, error) {
+		return nil, fmt.Errorf("%w: ollama caído", provider.ErrUnavailable)
+	}}
+	remote := &scripted{respond: func(_ context.Context, items []provider.Item) ([]provider.Output, error) {
+		outs := validOutputs(items)
+		outs[1].Rating = []byte("0")
+		return outs, nil
+	}}
+	results, stats, err := newRemoteService(local, remote, 500).Infer(context.Background(), makeItems(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if results[0].Error != nil || results[1].Error == nil || results[2].Error != nil || stats.Invalid != 1 {
+		t.Fatalf("results %+v, stats %+v", results, stats)
+	}
+}
+
+func TestRemotoConCuotaAgotada_VaDirectoAlLocal(t *testing.T) {
+	local, remote := &scripted{}, &scripted{}
+	service := newRemoteService(local, remote, 2)
+	for range 2 {
+		if _, _, err := service.Infer(context.Background(), makeItems(5)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if remote.calls.Load() != 2 || local.calls.Load() != 0 {
+		t.Fatalf("llamadas: remoto %d, local %d", remote.calls.Load(), local.calls.Load())
+	}
+	results, stats, err := service.Infer(context.Background(), makeItems(5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertValidInOrder(t, results, 5)
+	if remote.calls.Load() != 2 || local.calls.Load() != 1 || stats.RemoteCalls != 0 || stats.LocalItems != 5 {
+		t.Fatalf("remoto %d, local %d, stats %+v", remote.calls.Load(), local.calls.Load(), stats)
+	}
+}
+
+func TestRemotoConClienteQueCorta_SinRespaldo(t *testing.T) {
+	local := &scripted{}
+	remote := &scripted{respond: func(ctx context.Context, _ []provider.Item) ([]provider.Output, error) {
+		<-ctx.Done()
+		return nil, fmt.Errorf("%w: %v", provider.ErrUnavailable, ctx.Err())
+	}}
+	service := newRemoteService(local, remote, 500)
+	service.remoteTimeout = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, _, err := service.Infer(ctx, makeItems(5)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	if local.calls.Load() != 0 {
+		t.Fatal("un pedido cancelado por el cliente no va al local")
+	}
+	// Y no cuenta como falla del remoto: no queda en pausa.
+	remote.respond = nil
+	if _, stats, err := service.Infer(context.Background(), makeItems(5)); err != nil || stats.RemoteCalls != 1 {
+		t.Fatalf("err %v, stats %+v", err, stats)
+	}
+}
+
+func TestRemotoConTimeoutPropioHaceRespaldo(t *testing.T) {
+	local := &scripted{}
+	remote := &scripted{respond: func(ctx context.Context, _ []provider.Item) ([]provider.Output, error) {
+		<-ctx.Done()
+		return nil, fmt.Errorf("%w: timeout", provider.ErrUnavailable)
+	}}
+	service := newRemoteService(local, remote, 500)
+	service.remoteTimeout = 20 * time.Millisecond
+	results, _, err := service.Infer(context.Background(), makeItems(5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertValidInOrder(t, results, 5)
+	if local.calls.Load() != 1 {
+		t.Fatalf("llamadas locales %d", local.calls.Load())
+	}
+}
+
+func TestRemotoConPanic_HaceRespaldo(t *testing.T) {
+	local := &scripted{}
+	remote := &scripted{respond: func(context.Context, []provider.Item) ([]provider.Output, error) { panic("boom") }}
+	results, _, err := newRemoteService(local, remote, 500).Infer(context.Background(), makeItems(5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertValidInOrder(t, results, 5)
+}
+
+func TestInferLocalNoTocaElRemoto(t *testing.T) {
+	local, remote := &scripted{}, &scripted{}
+	service := newRemoteService(local, remote, 500)
+	results, stats, err := service.InferLocal(context.Background(), makeItems(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertValidInOrder(t, results, 10)
+	if remote.calls.Load() != 0 || local.calls.Load() != 2 || stats.RemoteCalls != 0 {
+		t.Fatalf("remoto %d, local %d, stats %+v", remote.calls.Load(), local.calls.Load(), stats)
+	}
+	if service.gate.used != 0 {
+		t.Fatal("InferLocal no gasta cuota")
+	}
+}
+
+func TestRemotoSinHabilitar_InferEsInferLocal(t *testing.T) {
+	local := &scripted{}
+	_, stats, err := newService(local, 5, 2, time.Second).Infer(context.Background(), makeItems(10))
+	if err != nil || local.calls.Load() != 2 || stats.RemoteCalls != 0 {
+		t.Fatalf("err %v, local %d, stats %+v", err, local.calls.Load(), stats)
+	}
+}

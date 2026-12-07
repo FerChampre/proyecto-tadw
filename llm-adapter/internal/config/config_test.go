@@ -28,6 +28,12 @@ func TestDefaults(t *testing.T) {
 		ItemsPerCall:     5,
 		MaxConcurrency:   4,
 		RetryMaxBackoff:  30 * time.Second,
+
+		RemoteModel:      "gemini-3.5-flash-lite",
+		RemoteBaseURL:    "https://generativelanguage.googleapis.com/v1beta",
+		RemoteTimeout:    20 * time.Second,
+		RemoteDailyLimit: 500,
+		RemoteRPM:        15,
 	}
 	if cfg != want {
 		t.Fatalf("got %+v, want %+v", cfg, want)
@@ -109,5 +115,61 @@ func TestTranslationModelFallbackYOverride(t *testing.T) {
 	}
 	if cfg.Model != "qwen2.5:0.5b" || cfg.TranslationModel != "gemma3:1b" {
 		t.Fatalf("got model=%q translation_model=%q", cfg.Model, cfg.TranslationModel)
+	}
+}
+
+func TestRemotoApagadoSinKey(t *testing.T) {
+	for _, env := range []map[string]string{nil, {"LLM_REMOTE_API_KEY": ""}, {"LLM_REMOTE_API_KEY": "  "}} {
+		cfg, err := LoadFromLookup(lookupFrom(env))
+		if err != nil {
+			t.Fatalf("%v: %v", env, err)
+		}
+		if cfg.RemoteEnabled() {
+			t.Fatalf("%v: el remoto no debería estar activo", env)
+		}
+	}
+}
+
+func TestRemotoActivoConKey(t *testing.T) {
+	cfg, err := LoadFromLookup(lookupFrom(map[string]string{
+		"LLM_REMOTE_API_KEY":     " clave ",
+		"LLM_REMOTE_MODEL":       "otro-modelo",
+		"LLM_REMOTE_BASE_URL":    "http://localhost:9999/v1beta",
+		"LLM_REMOTE_TIMEOUT_S":   "7",
+		"LLM_REMOTE_DAILY_LIMIT": "100",
+		"LLM_REMOTE_RPM":         "5",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.RemoteEnabled() || cfg.RemoteAPIKey != "clave" || cfg.RemoteModel != "otro-modelo" ||
+		cfg.RemoteBaseURL != "http://localhost:9999/v1beta" || cfg.RemoteTimeout != 7*time.Second ||
+		cfg.RemoteDailyLimit != 100 || cfg.RemoteRPM != 5 {
+		t.Fatalf("got %+v", cfg)
+	}
+}
+
+func TestRemotoNoSeActivaConElProveedorFake(t *testing.T) {
+	cfg, err := LoadFromLookup(lookupFrom(map[string]string{"LLM_PROVIDER": "fake", "LLM_REMOTE_API_KEY": "clave"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RemoteEnabled() {
+		t.Fatal("con fake no se activa el remoto")
+	}
+}
+
+func TestRemotoConfiguracionInvalidaNombraLaVariable(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"LLM_REMOTE_MODEL":       {"LLM_REMOTE_MODEL": ""},
+		"LLM_REMOTE_TIMEOUT_S":   {"LLM_REMOTE_TIMEOUT_S": "0"},
+		"LLM_REMOTE_DAILY_LIMIT": {"LLM_REMOTE_DAILY_LIMIT": "x"},
+		"LLM_REMOTE_RPM":         {"LLM_REMOTE_RPM": "-1"},
+		"LLM_REMOTE_BASE_URL":    {"LLM_REMOTE_API_KEY": "k", "LLM_REMOTE_BASE_URL": "no-es-url"},
+	} {
+		_, err := LoadFromLookup(lookupFrom(env))
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("%s: err = %v", name, err)
+		}
 	}
 }
