@@ -1,4 +1,6 @@
-package inference
+// Package remotegate controla la cuota diaria, separación por RPM y pausas tras errores
+// de proveedores LLM remotos, de forma segura para uso concurrente entre servicios.
+package remotegate
 
 import (
 	"context"
@@ -21,10 +23,10 @@ const (
 // quotaZone es la zona en la que Google reinicia las cuotas diarias.
 const quotaZone = "America/Los_Angeles"
 
-// remoteGate decide si un pedido puede ir al modelo remoto: lleva la cuota diaria, la
+// Gate decide si un pedido puede ir al modelo remoto: lleva la cuota diaria, la
 // separación entre llamadas (pedidos por minuto) y las pausas tras un error. Es seguro
 // para uso concurrente.
-type remoteGate struct {
+type Gate struct {
 	dailyLimit  int
 	minInterval time.Duration // separación mínima entre dos llamadas: 60 s / RPM
 	maxWait     time.Duration
@@ -45,7 +47,14 @@ type remoteGate struct {
 	limitLogged bool // ya se logueó que se agotó el límite diario de este día
 }
 
-func newRemoteGate(dailyLimit, rpm int, logger *slog.Logger) *remoteGate {
+// New crea un Gate compartible entre servicios que usen la misma clave remota.
+func New(dailyLimit, rpm int, logger *slog.Logger) *Gate {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if rpm <= 0 {
+		rpm = 1
+	}
 	loc, err := time.LoadLocation(quotaZone)
 	if err != nil {
 		// main.go importa time/tzdata, así que no debería pasar. Sin la zona, el día
@@ -53,7 +62,7 @@ func newRemoteGate(dailyLimit, rpm int, logger *slog.Logger) *remoteGate {
 		logger.Error("no se pudo cargar la zona horaria de la cuota; se usa UTC", "zone", quotaZone, "err", err.Error())
 		loc = time.UTC
 	}
-	return &remoteGate{
+	return &Gate{
 		dailyLimit:  dailyLimit,
 		minInterval: time.Minute / time.Duration(rpm),
 		maxWait:     maxRPMWait,
@@ -78,10 +87,17 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// acquire reserva un lugar para una llamada remota. Devuelve false si el pedido tiene
+// Used devuelve la cantidad de intentos consumidos en el día de cuota actual.
+func (g *Gate) Used() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.used
+}
+
+// Acquire reserva un lugar para una llamada remota. Devuelve false si el pedido tiene
 // que ir al modelo local (pausa, cuota diaria agotada o espera por RPM demasiado larga),
 // o el error del contexto si se canceló mientras esperaba su turno.
-func (g *remoteGate) acquire(ctx context.Context) (bool, error) {
+func (g *Gate) Acquire(ctx context.Context) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -125,8 +141,8 @@ func (g *remoteGate) acquire(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// failure registra el error de una llamada remota y pausa el remoto según su tipo.
-func (g *remoteGate) failure(err error) {
+// Failure registra el error de una llamada remota y pausa el remoto según su tipo.
+func (g *Gate) Failure(err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
@@ -172,7 +188,7 @@ func (g *remoteGate) failure(err error) {
 }
 
 // rollDay reinicia el contador diario si empezó un nuevo día de cuota. g.mu tomado.
-func (g *remoteGate) rollDay(now time.Time) {
+func (g *Gate) rollDay(now time.Time) {
 	day := g.dayStart(now)
 	if !day.Equal(g.day) {
 		g.day = day
@@ -181,13 +197,13 @@ func (g *remoteGate) rollDay(now time.Time) {
 	}
 }
 
-func (g *remoteGate) dayStart(now time.Time) time.Time {
+func (g *Gate) dayStart(now time.Time) time.Time {
 	local := now.In(g.loc)
 	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, g.loc)
 }
 
 // nextReset es la próxima medianoche del Pacífico.
-func (g *remoteGate) nextReset(now time.Time) time.Time {
+func (g *Gate) nextReset(now time.Time) time.Time {
 	local := now.In(g.loc)
 	return time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, g.loc)
 }

@@ -184,3 +184,38 @@ func TestTranslatorClient(t *testing.T) {
 		t.Fatalf("expected ErrDependencyUnavailable on timeout, got %v", err)
 	}
 }
+
+func TestChatbotClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat" || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"reply":"Te recomiendo Inception.","movies":[{"id":"507f1f77bcf86cd799439011","title":"Inception","year":2010,"genres":["Sci-Fi"],"poster":null,"imdb":{"rating":8.8}}]}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPChatbotClient(server.URL, time.Second)
+	res, err := client.Chat(context.Background(), ChatbotRequest{Message: "Hola", Lang: "es"})
+	if err != nil || res.Reply != "Te recomiendo Inception." || len(res.Movies) != 1 {
+		t.Fatalf("unexpected result: %+v, err=%v", res, err)
+	}
+
+	errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer errServer.Close()
+	if _, err := NewHTTPChatbotClient(errServer.URL, time.Second).Chat(context.Background(), ChatbotRequest{Message: "Hola", Lang: "es"}); !errors.Is(err, ErrDependencyUnavailable) {
+		t.Fatalf("expected ErrDependencyUnavailable for 503, got %v", err)
+	}
+
+	slowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(120 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowServer.Close()
+	if _, err := NewHTTPChatbotClient(slowServer.URL, 20*time.Millisecond).Chat(context.Background(), ChatbotRequest{Message: "Hola", Lang: "es"}); !errors.Is(err, ErrDependencyUnavailable) {
+		t.Fatalf("expected ErrDependencyUnavailable on timeout, got %v", err)
+	}
+}

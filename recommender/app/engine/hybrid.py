@@ -173,6 +173,28 @@ class HybridRecommender:
             items.append((self.movie_ids[int(sim_idx)], float(score)))
         return items
 
+    def search_movies(
+        self,
+        query: str = "",
+        genre: str | None = None,
+        year_from: int | None = None,
+        year_to: int | None = None,
+        limit: int = 8,
+    ) -> list[tuple[str, float]]:
+        """In-memory TF-IDF + metadata search returning [(movie_id, score), ...]."""
+        if self.content.search_index is None:
+            return []
+        hits = self.content.search_index.search(
+            query=query,
+            wr_norm=self.baseline.wr_norm,
+            popular_order=self.baseline.popular_order,
+            genre=genre,
+            year_from=year_from,
+            year_to=year_to,
+            limit=limit,
+        )
+        return [(self.movie_ids[idx], score) for idx, score in hits]
+
     def apply_review(
         self,
         user_id: str,

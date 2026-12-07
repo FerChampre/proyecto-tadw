@@ -223,3 +223,71 @@ func TestPromptPideUnaOracionSinComillas(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiChatMapeaRolesYSchemaOpcional(t *testing.T) {
+	fg := &fakeGemini{reply: func(*http.Request) (int, string) {
+		return 200, geminiBody("STOP", textPart(`{"reply":"Te recomiendo Inception."}`))
+	}}
+	g := fg.start(t)
+
+	out, err := g.Chat(context.Background(), ChatRequest{
+		System: "Sos cinéfilo.",
+		Messages: []ChatMessage{
+			{Role: "user", Content: "Hola"},
+			{Role: "assistant", Content: "¡Hola!"},
+			{Role: "user", Content: "Algo de Nolan"},
+		},
+		ResponseSchema: json.RawMessage(`{"type":"object","properties":{"reply":{"type":"string"}},"required":["reply"]}`),
+		MaxTokens:      256,
+	})
+	if err != nil {
+		t.Fatalf("Chat err = %v", err)
+	}
+	if out != `{"reply":"Te recomiendo Inception."}` {
+		t.Fatalf("out = %q", out)
+	}
+	contents, _ := fg.body["contents"].([]any)
+	if len(contents) != 3 {
+		t.Fatalf("contents len = %d", len(contents))
+	}
+	if contents[1].(map[string]any)["role"] != "model" {
+		t.Fatalf("assistant role mapped to %v, want model", contents[1].(map[string]any)["role"])
+	}
+	genCfg := fg.body["generationConfig"].(map[string]any)
+	if genCfg["responseMimeType"] != "application/json" || genCfg["responseJsonSchema"] == nil {
+		t.Fatalf("expected schema in generationConfig: %v", genCfg)
+	}
+
+	// Sin ResponseSchema no envía responseMimeType ni responseJsonSchema.
+	fg.reply = func(*http.Request) (int, string) {
+		return 200, geminiBody("STOP", textPart("Texto libre"))
+	}
+	out2, err := g.Chat(context.Background(), ChatRequest{
+		Messages: []ChatMessage{{Role: "user", Content: "Hola"}},
+	})
+	if err != nil || out2 != "Texto libre" {
+		t.Fatalf("out2=%q err=%v", out2, err)
+	}
+	genCfg2 := fg.body["generationConfig"].(map[string]any)
+	if _, hasMime := genCfg2["responseMimeType"]; hasMime {
+		t.Fatalf("unexpected responseMimeType without schema: %v", genCfg2)
+	}
+}
+
+func TestGeminiChat429Y5xx(t *testing.T) {
+	fg := &fakeGemini{reply: func(*http.Request) (int, string) {
+		return 429, `{"error":{"code":429,"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12s"}]}}`
+	}}
+	g := fg.start(t)
+	_, err := g.Chat(context.Background(), ChatRequest{Messages: []ChatMessage{{Role: "user", Content: "Hi"}}})
+	var qerr *QuotaError
+	if !errors.As(err, &qerr) || qerr.RetryAfter != 12*time.Second {
+		t.Fatalf("expected QuotaError(12s), got %v", err)
+	}
+
+	fg.reply = func(*http.Request) (int, string) { return 503, "busy" }
+	_, err = g.Chat(context.Background(), ChatRequest{Messages: []ChatMessage{{Role: "user", Content: "Hi"}}})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("expected ErrUnavailable, got %v", err)
+	}
+}

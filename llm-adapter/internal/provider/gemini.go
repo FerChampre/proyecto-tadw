@@ -75,8 +75,8 @@ type geminiContent struct {
 
 // geminiGenerationConfig no lleva temperature: en Gemini 3.x está deprecada y se ignora.
 type geminiGenerationConfig struct {
-	ResponseMimeType   string          `json:"responseMimeType"`
-	ResponseJSONSchema json.RawMessage `json:"responseJsonSchema"`
+	ResponseMimeType   string          `json:"responseMimeType,omitempty"`
+	ResponseJSONSchema json.RawMessage `json:"responseJsonSchema,omitempty"`
 	MaxOutputTokens    int             `json:"maxOutputTokens"`
 }
 
@@ -102,37 +102,75 @@ func (g *Gemini) Infer(ctx context.Context, items []Item) ([]Output, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: no se pudo armar el pedido: %v", ErrConfig, err)
 	}
+	content, err := g.doGenerateContent(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	return parseResults(content, len(items))
+}
+
+// Chat hace una llamada conversacional a Gemini y devuelve texto o JSON según ResponseSchema.
+func (g *Gemini) Chat(ctx context.Context, chatReq ChatRequest) (string, error) {
+	maxTokens := chatReq.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 512
+	}
+	contents := make([]geminiContent, 0, len(chatReq.Messages))
+	for _, msg := range chatReq.Messages {
+		role := "user"
+		if msg.Role == "assistant" || msg.Role == "model" {
+			role = "model"
+		}
+		contents = append(contents, geminiContent{
+			Role:  role,
+			Parts: []geminiPart{{Text: msg.Content}},
+		})
+	}
+	genCfg := geminiGenerationConfig{MaxOutputTokens: maxTokens}
+	if len(chatReq.ResponseSchema) > 0 {
+		genCfg.ResponseMimeType = "application/json"
+		genCfg.ResponseJSONSchema = chatReq.ResponseSchema
+	}
+	payloadReq := geminiRequest{
+		SystemInstruction: geminiContent{Parts: []geminiPart{{Text: chatReq.System}}},
+		Contents:          contents,
+		GenerationConfig:  genCfg,
+	}
+	payload, err := json.Marshal(payloadReq)
+	if err != nil {
+		return "", fmt.Errorf("%w: no se pudo armar el pedido de chat: %v", ErrConfig, err)
+	}
+	return g.doGenerateContent(ctx, payload)
+}
+
+func (g *Gemini) doGenerateContent(ctx context.Context, payload []byte) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return "", fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", g.apiKey)
 
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return nil, transportError(ctx, redactKey(err, g.apiKey))
+		return "", transportError(ctx, redactKey(err, g.apiKey))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return nil, transportError(ctx, err)
+		return "", transportError(ctx, err)
 	}
 
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return nil, quotaError(resp, body)
+		return "", quotaError(resp, body)
 	case resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout:
-		return nil, fmt.Errorf("%w: status %d: %s", ErrUnavailable, resp.StatusCode, excerpt(body))
+		return "", fmt.Errorf("%w: status %d: %s", ErrUnavailable, resp.StatusCode, excerpt(body))
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("%w: status %d: %s", ErrConfig, resp.StatusCode, excerpt(body))
+		return "", fmt.Errorf("%w: status %d: %s", ErrConfig, resp.StatusCode, excerpt(body))
 	}
 
-	content, err := geminiText(body)
-	if err != nil {
-		return nil, err
-	}
-	return parseResults(content, len(items))
+	return geminiText(body)
 }
 
 func (g *Gemini) request(items []Item) geminiRequest {

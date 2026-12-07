@@ -20,23 +20,45 @@ interface HeaderContextValue {
   setOverlay: (delta: 1 | -1) => void;
   registerPendingSearch: (take: (() => string | null) | null) => void;
   takePendingSearch: () => string | null;
+  chatOpen: boolean;
+  openChat: () => void;
+  closeChat: () => void;
+  toggleChat: () => void;
 }
 
 const HeaderContext = createContext<HeaderContextValue | null>(null);
 
 export function HeaderProvider({ children }: { children: ReactNode }) {
   const [overlayCount, setOverlayCount] = useState(0);
+  const [chatOpen, setChatOpen] = useState(false);
   const setOverlay = useCallback((delta: 1 | -1) => setOverlayCount((count) => Math.max(0, count + delta)), []);
   const pendingSearch = useRef<(() => string | null) | null>(null);
   const registerPendingSearch = useCallback((take: (() => string | null) | null) => {
     pendingSearch.current = take;
   }, []);
   const takePendingSearch = useCallback(() => pendingSearch.current?.() ?? null, []);
+  const openChat = useCallback(() => setChatOpen(true), []);
+  const closeChat = useCallback(() => setChatOpen(false), []);
+  const toggleChat = useCallback(() => setChatOpen((open) => !open), []);
   const value = useMemo(
-    () => ({ overlayCount, setOverlay, registerPendingSearch, takePendingSearch }),
-    [overlayCount, setOverlay, registerPendingSearch, takePendingSearch],
+    () => ({ overlayCount, setOverlay, registerPendingSearch, takePendingSearch, chatOpen, openChat, closeChat, toggleChat }),
+    [overlayCount, setOverlay, registerPendingSearch, takePendingSearch, chatOpen, openChat, closeChat, toggleChat],
   );
   return <HeaderContext.Provider value={value}>{children}</HeaderContext.Provider>;
+}
+
+const noop = () => {};
+
+/** Estado del panel lateral del asistente cinéfilo, provisto por `HeaderProvider`. */
+// oxlint-disable-next-line react/only-export-components
+export function useChatDrawer() {
+  const ctx = useContext(HeaderContext);
+  return {
+    chatOpen: ctx?.chatOpen ?? false,
+    openChat: ctx?.openChat ?? noop,
+    closeChat: ctx?.closeChat ?? noop,
+    toggleChat: ctx?.toggleChat ?? noop,
+  };
 }
 
 /**

@@ -2,6 +2,8 @@ import { apiFetch, apiFetchWithMeta, type RequestOptions } from "./client";
 import type {
   AuditRecord,
   AuditSummary,
+  ChatRequest,
+  ChatResponse,
   Genre,
   ItemsResponse,
   MovieDetail,
@@ -198,4 +200,14 @@ export function getAuditRecords(params: AuditRecordParams = {}, options?: Reques
     ...pageQuery(params),
   });
   return apiFetch(`/api/audit/records${query}`, options);
+}
+
+/** `POST /api/chat` → `200 {reply, movies}` (400 `invalid_request`, 503 `not_ready`/`dependency_unavailable`). */
+export function postChat(body: ChatRequest, options?: RequestOptions): Promise<ChatResponse> {
+  return apiFetch("/api/chat", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal: options?.signal,
+    lang: options?.lang,
+  });
 }

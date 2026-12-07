@@ -46,3 +46,14 @@ func (Fake) Translate(ctx context.Context, targetLang string, item TranslationIt
 	}
 	return fmt.Sprintf("[%s] %s", targetLang, strings.TrimSpace(item.Text)), nil
 }
+
+// Chat devuelve una respuesta determinista para pruebas sin LLM real.
+func (Fake) Chat(ctx context.Context, req ChatRequest) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if len(req.ResponseSchema) > 0 {
+		return `{"intent":"search","query":"inception","off_topic":false}`, nil
+	}
+	return "Fake cinephile assistant reply.", nil
+}

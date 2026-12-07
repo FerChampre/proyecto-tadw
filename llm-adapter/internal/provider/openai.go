@@ -87,11 +87,11 @@ type responseFormat struct {
 }
 
 type chatRequest struct {
-	Model          string         `json:"model"`
-	Messages       []chatMessage  `json:"messages"`
-	Temperature    float64        `json:"temperature"`
-	MaxTokens      int            `json:"max_tokens"`
-	ResponseFormat responseFormat `json:"response_format"`
+	Model          string          `json:"model"`
+	Messages       []chatMessage   `json:"messages"`
+	Temperature    float64         `json:"temperature"`
+	MaxTokens      int             `json:"max_tokens"`
+	ResponseFormat *responseFormat `json:"response_format,omitempty"`
 }
 
 type chatResponse struct {
@@ -122,6 +122,43 @@ func (o *OpenAI) Translate(ctx context.Context, targetLang string, item Translat
 		return "", err
 	}
 	return parseTranslationResult(content)
+}
+
+// Chat hace una llamada conversacional contra el endpoint compatible con OpenAI (Ollama).
+func (o *OpenAI) Chat(ctx context.Context, req ChatRequest) (string, error) {
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 512
+	}
+	msgs := make([]chatMessage, 0, len(req.Messages)+1)
+	if strings.TrimSpace(req.System) != "" {
+		msgs = append(msgs, chatMessage{Role: "system", Content: req.System})
+	}
+	for _, m := range req.Messages {
+		msgs = append(msgs, chatMessage{Role: m.Role, Content: m.Content})
+	}
+	var rf *responseFormat
+	if len(req.ResponseSchema) > 0 {
+		rf = &responseFormat{
+			Type:       "json_schema",
+			JSONSchema: jsonSchema{Name: "chat_response", Strict: true, Schema: req.ResponseSchema},
+		}
+	}
+	content, err := o.doChatCompletion(ctx, chatRequest{
+		Model:          o.model,
+		Messages:       msgs,
+		Temperature:    0.2,
+		MaxTokens:      maxTokens,
+		ResponseFormat: rf,
+	})
+	if err != nil {
+		return "", err
+	}
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return "", fmt.Errorf("%w: la respuesta de chat llegó vacía", ErrUnreadable)
+	}
+	return content, nil
 }
 
 func (o *OpenAI) doChatCompletion(ctx context.Context, chatReq chatRequest) (string, error) {
@@ -168,7 +205,7 @@ func (o *OpenAI) request(items []Item) chatRequest {
 		},
 		Temperature: 0,
 		MaxTokens:   maxTokensPerItem*len(items) + maxTokensBase,
-		ResponseFormat: responseFormat{
+		ResponseFormat: &responseFormat{
 			Type:       "json_schema",
 			JSONSchema: jsonSchema{Name: "ratings", Strict: true, Schema: Schema(len(items))},
 		},
@@ -211,7 +248,7 @@ func (o *OpenAI) translateRequest(langName string, item TranslationItem) chatReq
 		},
 		Temperature: 0,
 		MaxTokens:   maxTokens,
-		ResponseFormat: responseFormat{
+		ResponseFormat: &responseFormat{
 			Type:       "json_schema",
 			JSONSchema: jsonSchema{Name: "translation", Strict: true, Schema: translateSchema},
 		},

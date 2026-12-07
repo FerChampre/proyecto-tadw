@@ -44,6 +44,25 @@ type TranslationProvider interface {
 	Translate(ctx context.Context, targetLang string, item TranslationItem) (string, error)
 }
 
+// ChatMessage representa un turno en una conversación multi-turno.
+type ChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// ChatRequest define un pedido de chat generativo con system prompt, historial y esquema opcional.
+type ChatRequest struct {
+	System         string
+	Messages       []ChatMessage
+	ResponseSchema json.RawMessage
+	MaxTokens      int
+}
+
+// ChatProvider responde un turno conversacional (texto plano o JSON según ResponseSchema).
+type ChatProvider interface {
+	Chat(ctx context.Context, req ChatRequest) (string, error)
+}
+
 var (
 	// ErrUnavailable: el modelo no respondió a tiempo, rechazó la conexión o respondió
 	// 5xx. El pedido completo es 503 (spec §4.4).

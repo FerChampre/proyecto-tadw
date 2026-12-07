@@ -401,3 +401,60 @@ func TestFakeTranslate(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestOpenAIChatConYSinSchemaYVacio(t *testing.T) {
+	var seenReq chatRequest
+	fake := &fakeOllama{reply: func(req chatRequest) (int, string) {
+		seenReq = req
+		return 200, chatBody("Hola cinéfilo")
+	}}
+	p := newProvider(fake.start(t))
+
+	out, err := p.Chat(context.Background(), ChatRequest{
+		System:   "You talk about movies.",
+		Messages: []ChatMessage{{Role: "user", Content: "Hi"}},
+	})
+	if err != nil || out != "Hola cinéfilo" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	if seenReq.ResponseFormat != nil {
+		t.Fatalf("expected nil ResponseFormat when schema is empty, got %+v", seenReq.ResponseFormat)
+	}
+	if len(seenReq.Messages) != 2 || seenReq.Messages[0].Role != "system" {
+		t.Fatalf("unexpected messages: %+v", seenReq.Messages)
+	}
+
+	fake.reply = func(req chatRequest) (int, string) {
+		seenReq = req
+		return 200, chatBody(`{"intent":"search"}`)
+	}
+	out2, err := p.Chat(context.Background(), ChatRequest{
+		Messages:       []ChatMessage{{Role: "user", Content: "space"}},
+		ResponseSchema: json.RawMessage(`{"type":"object","properties":{"intent":{"type":"string"}},"required":["intent"]}`),
+	})
+	if err != nil || out2 != `{"intent":"search"}` {
+		t.Fatalf("out2=%q err=%v", out2, err)
+	}
+	if seenReq.ResponseFormat == nil || seenReq.ResponseFormat.Type != "json_schema" {
+		t.Fatalf("expected json_schema ResponseFormat, got %+v", seenReq.ResponseFormat)
+	}
+
+	fake.reply = func(chatRequest) (int, string) { return 200, chatBody("   ") }
+	if _, err := p.Chat(context.Background(), ChatRequest{Messages: []ChatMessage{{Role: "user", Content: "hi"}}}); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("empty content err=%v, want ErrUnreadable", err)
+	}
+}
+
+func TestFakeChatDeterminista(t *testing.T) {
+	textOut, err := (Fake{}).Chat(context.Background(), ChatRequest{Messages: []ChatMessage{{Role: "user", Content: "hi"}}})
+	if err != nil || textOut == "" {
+		t.Fatalf("textOut=%q err=%v", textOut, err)
+	}
+	jsonOut, err := (Fake{}).Chat(context.Background(), ChatRequest{
+		Messages:       []ChatMessage{{Role: "user", Content: "hi"}},
+		ResponseSchema: json.RawMessage(`{"type":"object"}`),
+	})
+	if err != nil || !strings.Contains(jsonOut, `"intent"`) {
+		t.Fatalf("jsonOut=%q err=%v", jsonOut, err)
+	}
+}

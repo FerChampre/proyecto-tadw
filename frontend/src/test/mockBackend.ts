@@ -3,6 +3,8 @@ import { setupServer } from "msw/node";
 import type {
   AuditRecord,
   AuditSummary,
+  ChatRequest,
+  ChatResponse,
   MovieDetail,
   PublicReview,
   RecommendationStrategy,
@@ -122,6 +124,7 @@ interface MockDb {
   recommendations: Map<string, { strategy: RecommendationStrategy; movieIds: string[] }>;
   /** Similares fijadas por película (`null` → `404`, fuera del modelo). */
   similar: Map<string, string[] | null>;
+  chatHandler: ((req: ChatRequest, lang: "es" | "en") => ChatResponse) | null;
   failures: FailureRule[];
   pauses: PauseRule[];
   requests: RecordedRequest[];
@@ -146,6 +149,7 @@ function freshDb(): MockDb {
     auditRecords: AUDIT_RECORDS.map((record) => structuredClone(record)),
     recommendations: new Map(),
     similar: new Map(),
+    chatHandler: null,
     failures: [],
     pauses: [],
     requests: [],
@@ -526,6 +530,41 @@ const handlers = [
       .sort((a, b) => (a.occurred_at === b.occurred_at ? (a.record_id < b.record_id ? -1 : 1) : a.occurred_at < b.occurred_at ? 1 : -1));
     return json(paginate(items, pagination.value.page, pagination.value.pageSize) as unknown as JsonBodyType);
   }),
+
+  route("POST", "/api/chat", ({ request, rawBody }) => {
+    if (db.systemState !== "indexed") return notReady();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return badRequest("body", "invalid JSON payload");
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return badRequest("body", "invalid JSON payload");
+    }
+    const reqObj = parsed as Record<string, unknown>;
+    const rawMsg = typeof reqObj.message === "string" ? reqObj.message.trim() : "";
+    if (!rawMsg || [...rawMsg].length > 1000) {
+      return badRequest("message", "message must be between 1 and 1000 characters");
+    }
+    const rawUserId = typeof reqObj.user_id === "string" ? reqObj.user_id.trim() : "";
+    if (rawUserId && !userExists(rawUserId)) {
+      return badRequest("user_id", "unknown or invalid user_id");
+    }
+    const lang: "es" | "en" = cookieValues(request.headers.get("cookie"), "lang")[0] === "es" ? "es" : "en";
+    const reqPayload: ChatRequest = {
+      message: rawMsg,
+      ...(Array.isArray(reqObj.history) ? { history: reqObj.history as ChatRequest["history"] } : {}),
+      ...(rawUserId ? { user_id: rawUserId } : {}),
+    };
+    const response = db.chatHandler
+      ? db.chatHandler(reqPayload, lang)
+      : {
+          reply: lang === "es" ? `Recomendación para: ${rawMsg}` : `Pick for: ${rawMsg}`,
+          movies: db.movies[0] ? [toSummary(db.movies[0])] : [],
+        };
+    return jsonWithLanguage(response as unknown as JsonBodyType, lang);
+  }),
 ];
 
 export const server = setupServer(...handlers);
@@ -672,6 +711,11 @@ export const mockBackend = {
   /** Fija las similares de una película; `null` → `404` (la película no está en el modelo). */
   setSimilar(movieId: string, movieIds: string[] | null): void {
     db.similar.set(movieId, movieIds);
+  },
+
+  /** Personaliza la respuesta de `POST /api/chat` en tests. */
+  setChatHandler(handler: ((req: ChatRequest, lang: "es" | "en") => ChatResponse) | null): void {
+    db.chatHandler = handler;
   },
 
   /** Pedidos que no coincidieron con ninguna ruta del contrato (los vacía). */

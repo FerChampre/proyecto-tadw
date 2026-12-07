@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"dcic-flix26/llm-adapter/internal/chat"
 	"dcic-flix26/llm-adapter/internal/inference"
 	"dcic-flix26/llm-adapter/internal/provider"
 	"dcic-flix26/llm-adapter/internal/translation"
@@ -23,9 +24,15 @@ type Translator interface {
 	Translate(ctx context.Context, targetLang string, items []provider.TranslationItem) ([]translation.Result, translation.Stats, error)
 }
 
+// Chatter es lo que el router necesita de chat.Service.
+type Chatter interface {
+	Chat(ctx context.Context, req provider.ChatRequest) (chat.Result, chat.Stats, error)
+}
+
 type handler struct {
 	inferer    Inferer
 	translator Translator
+	chatter    Chatter
 	batchSize  int
 	logger     *slog.Logger
 }
@@ -38,13 +45,19 @@ type translateResponse struct {
 	Items []translation.Result `json:"items"`
 }
 
-// NewRouter arma las rutas. batchSize es LLM_BATCH_SIZE.
+// NewRouter arma las rutas de inferencia y traducción (compatibilidad existente).
 func NewRouter(inferer Inferer, translator Translator, batchSize int, logger *slog.Logger) http.Handler {
-	h := &handler{inferer: inferer, translator: translator, batchSize: batchSize, logger: logger}
+	return NewRouterWithChat(inferer, translator, nil, batchSize, logger)
+}
+
+// NewRouterWithChat arma las rutas incluyendo POST /v1/chat.
+func NewRouterWithChat(inferer Inferer, translator Translator, chatter Chatter, batchSize int, logger *slog.Logger) http.Handler {
+	h := &handler{inferer: inferer, translator: translator, chatter: chatter, batchSize: batchSize, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.health)
 	mux.HandleFunc("POST /v1/rating-inference", h.ratingInference)
 	mux.HandleFunc("POST /v1/translate", h.translate)
+	mux.HandleFunc("POST /v1/chat", h.chatTurn)
 	mux.HandleFunc("/", h.notFound)
 	return h.recoverPanics(mux)
 }
@@ -104,6 +117,35 @@ func (h *handler) translate(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		h.logger.Info("traducción resuelta", attrs...)
 		writeJSON(w, http.StatusOK, translateResponse{Items: results})
+		return
+	}
+	h.handleModelError(w, r, attrs, err)
+}
+
+func (h *handler) chatTurn(w http.ResponseWriter, r *http.Request) {
+	if h.chatter == nil {
+		writeError(w, http.StatusServiceUnavailable, codeDependencyUnavailable,
+			"El servicio de chat no está habilitado.", nil)
+		return
+	}
+	start := time.Now()
+	req, reqErr := parseChatRequest(w, r)
+	if reqErr != nil {
+		h.logger.Info("pedido de chat inválido", "field", reqErr.field, "reason", reqErr.message)
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, reqErr.Error(),
+			map[string]any{"field": reqErr.field})
+		return
+	}
+
+	res, stats, err := h.chatter.Chat(r.Context(), req)
+	attrs := []any{
+		"messages", len(req.Messages), "calls", stats.Calls,
+		"remote_calls", stats.RemoteCalls, "fallback", stats.Fallback,
+		"duration_ms", time.Since(start).Milliseconds(),
+	}
+	if err == nil {
+		h.logger.Info("chat resuelto", append(attrs, "provider", res.Provider, "model", res.Model)...)
+		writeJSON(w, http.StatusOK, res)
 		return
 	}
 	h.handleModelError(w, r, attrs, err)

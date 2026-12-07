@@ -19,6 +19,7 @@ type Dependencies struct {
 	RecommenderClient clients.RecommenderClient
 	AuditorClient     clients.AuditorClient
 	TranslatorClient  clients.TranslatorClient
+	ChatbotClient     clients.ChatbotClient
 	ReviewPublisher   messaging.ReviewSubmittedPublisher
 	Logger            *slog.Logger
 }
@@ -30,6 +31,7 @@ type server struct {
 	recommenderClient clients.RecommenderClient
 	auditorClient     clients.AuditorClient
 	translatorClient  clients.TranslatorClient
+	chatbotClient     clients.ChatbotClient
 	reviewPublisher   messaging.ReviewSubmittedPublisher
 	logger            *slog.Logger
 }
@@ -44,6 +46,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		recommenderClient: deps.RecommenderClient,
 		auditorClient:     deps.AuditorClient,
 		translatorClient:  deps.TranslatorClient,
+		chatbotClient:     deps.ChatbotClient,
 		reviewPublisher:   deps.ReviewPublisher,
 		logger:            deps.Logger,
 	}
@@ -61,6 +64,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("/api/movies/{movie_id}/similar", requireMethods(apiServer.handleSimilarMovies, http.MethodGet))
 	mux.HandleFunc("/api/audit/summary", requireMethods(apiServer.handleAuditSummary, http.MethodGet))
 	mux.HandleFunc("/api/audit/records", requireMethods(apiServer.handleAuditRecords, http.MethodGet))
+	mux.HandleFunc("/api/chat", requireMethods(apiServer.handleChat, http.MethodPost))
 	mux.HandleFunc("/", apiServer.handleNotFound)
 
 	return recoverMiddleware(mux, deps.Logger)

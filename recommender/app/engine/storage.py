@@ -13,12 +13,12 @@ import numpy as np
 
 from app.engine.baseline import BaselineModel
 from app.engine.collaborative_model import ALSModel
-from app.engine.content_model import ContentModel
+from app.engine.content_model import ContentModel, SearchIndex
 from app.engine.hybrid import HybridRecommender
 
 logger = logging.getLogger(__name__)
 
-ARTIFACT_SCHEMA_VERSION = 1
+ARTIFACT_SCHEMA_VERSION = 2
 MANIFEST_FILE = "manifest.json"
 META_FILE = "model_meta.json"
 ARRAYS_FILE = "model_arrays.npz"
@@ -72,6 +72,8 @@ def save_model(model: HybridRecommender, model_dir: Path) -> None:
             seen_ratings.append(rat)
             seen_timestamps.append(ts if ts is not None else np.nan)
 
+    search_index = model.content.search_index or SearchIndex.empty(len(model.movie_ids))
+
     with open(arrays_tmp, "wb") as fh:
         np.savez(
             fh,
@@ -79,6 +81,11 @@ def save_model(model: HybridRecommender, model_dir: Path) -> None:
             popular_order=model.baseline.popular_order,
             similar_indices=model.content.similar_indices,
             similar_scores=model.content.similar_scores,
+            search_idf=search_index.idf,
+            search_indptr=search_index.indptr,
+            search_indices=search_index.indices,
+            search_data=search_index.data,
+            movie_years=search_index.movie_years,
             bu=model.als.bu,
             bi=model.als.bi,
             P=model.als.P,
@@ -97,6 +104,8 @@ def save_model(model: HybridRecommender, model_dir: Path) -> None:
         "movie_ids": model.movie_ids,
         "user_id_to_idx": model.user_id_to_idx,
         "rating_user_ids": rating_user_ids,
+        "search_vocab": search_index.vocabulary,
+        "movie_genres": [list(gs) for gs in search_index.movie_genres],
         "baseline": {
             "global_mean": model.baseline.global_mean,
             "min_votes_m": model.baseline.min_votes_m,
@@ -203,9 +212,19 @@ def load_model(
             global_mean=float(meta["baseline"]["global_mean"]),
             min_votes_m=float(meta["baseline"]["min_votes_m"]),
         )
+        search_index = SearchIndex(
+            vocabulary={str(k): int(v) for k, v in meta["search_vocab"].items()},
+            idf=data["search_idf"],
+            indptr=data["search_indptr"],
+            indices=data["search_indices"],
+            data=data["search_data"],
+            movie_years=data["movie_years"],
+            movie_genres=[tuple(str(g) for g in gs) for gs in meta["movie_genres"]],
+        )
         content = ContentModel(
             similar_indices=data["similar_indices"],
             similar_scores=data["similar_scores"],
+            search_index=search_index,
         )
         als_meta = meta["als"]
         als = ALSModel(

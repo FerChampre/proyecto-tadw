@@ -15,10 +15,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"dcic-flix26/llm-adapter/internal/chat"
 	"dcic-flix26/llm-adapter/internal/concurrency"
 	"dcic-flix26/llm-adapter/internal/inference"
 	"dcic-flix26/llm-adapter/internal/logging"
 	"dcic-flix26/llm-adapter/internal/provider"
+	"dcic-flix26/llm-adapter/internal/remotegate"
 	"dcic-flix26/llm-adapter/internal/translation"
 )
 
@@ -27,9 +29,11 @@ type capture struct {
 	mu           sync.Mutex
 	received     []provider.Item
 	transItems   []provider.TranslationItem
+	chatReqs     []provider.ChatRequest
 	err          error
 	panics       bool
 	translateErr error
+	chatErr      error
 }
 
 func (c *capture) Infer(ctx context.Context, items []provider.Item) ([]provider.Output, error) {
@@ -61,6 +65,22 @@ func (c *capture) Translate(ctx context.Context, targetLang string, item provide
 	return provider.Fake{}.Translate(ctx, targetLang, item)
 }
 
+func (c *capture) Chat(ctx context.Context, req provider.ChatRequest) (string, error) {
+	c.mu.Lock()
+	c.chatReqs = append(c.chatReqs, req)
+	c.mu.Unlock()
+	if c.panics {
+		panic("bug")
+	}
+	if c.chatErr != nil {
+		return "", c.chatErr
+	}
+	if c.err != nil {
+		return "", c.err
+	}
+	return provider.Fake{}.Chat(ctx, req)
+}
+
 // got devuelve una copia de lo recibido, con el lock tomado.
 func (c *capture) got() []provider.Item {
 	c.mu.Lock()
@@ -86,7 +106,8 @@ func newEnv(t *testing.T, p *capture, batchSize int) env {
 	sem := concurrency.NewSemaphore(2)
 	service := inference.NewWithSemaphore(p, 5, sem, 2*time.Second, logger)
 	transService := translation.New(p, sem, 2*time.Second, logger)
-	server := httptest.NewServer(NewRouter(service, transService, batchSize, logger))
+	chatService := chat.New(p, "fake", sem, 2*time.Second, true, logger)
+	server := httptest.NewServer(NewRouterWithChat(service, transService, chatService, batchSize, logger))
 	t.Cleanup(server.Close)
 	return env{server: server, logs: logs}
 }
@@ -517,5 +538,80 @@ func TestTranslateErrores503_500_YLogsSinTextoCrudo(t *testing.T) {
 	r500, p500 := e500.postTranslate(t, `{"target_lang":"es","items":[{"id":"1","text":"hi"}]}`)
 	if code, _ := errorField(t, p500); r500.StatusCode != 500 || code != "internal_error" {
 		t.Fatalf("status=%d payload=%v", r500.StatusCode, p500)
+	}
+}
+
+func (e env) postChat(t *testing.T, body string) (*http.Response, map[string]any) {
+	t.Helper()
+	resp, err := http.Post(e.server.URL+"/v1/chat", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST /v1/chat: %v", err)
+	}
+	defer resp.Body.Close()
+	var payload map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&payload)
+	return resp, payload
+}
+
+func TestChatValidacion400YRespuestas(t *testing.T) {
+	p := &capture{}
+	e := newEnv(t, p, 20)
+	for _, tc := range []struct {
+		name  string
+		body  string
+		field string
+	}{
+		{"json invalido", "{", "body"},
+		{"sin messages", `{"system":"s"}`, "messages"},
+		{"messages vacio", `{"messages":[]}`, "messages"},
+		{"rol invalido", `{"messages":[{"role":"system","content":"hi"}]}`, "messages[0].role"},
+		{"content vacio", `{"messages":[{"role":"user","content":"  "}]}`, "messages[0].content"},
+		{"max_tokens fuera de rango", `{"messages":[{"role":"user","content":"hi"}],"max_tokens":5000}`, "max_tokens"},
+		{"json_schema no objeto", `{"messages":[{"role":"user","content":"hi"}],"json_schema":"bad"}`, "json_schema"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, payload := e.postChat(t, tc.body)
+			code, field := errorField(t, payload)
+			if resp.StatusCode != 400 || code != "invalid_request" || field != tc.field {
+				t.Fatalf("status=%d code=%s field=%q (want %q)", resp.StatusCode, code, field, tc.field)
+			}
+		})
+	}
+
+	resp, payload := e.postChat(t, `{"system":"sos cinefilo","messages":[{"role":"user","content":"hola"}]}`)
+	if resp.StatusCode != 200 || payload["provider"] != "fake" || payload["model"] != "fake" || payload["content"] == "" {
+		t.Fatalf("status=%d payload=%v", resp.StatusCode, payload)
+	}
+}
+
+func TestChatFallbackGeminiAOllamaY503(t *testing.T) {
+	logs := &syncWriter{}
+	logger := logging.NewWithLevel(logs, slog.LevelInfo)
+	sem := concurrency.NewSemaphore(1)
+	local := &capture{}
+	remote := &capture{chatErr: &provider.QuotaError{RetryAfter: 10 * time.Second}}
+	gate := remotegate.New(100, 600, logger)
+
+	chatSvc := chat.New(local, "qwen2.5:0.5b", sem, time.Second, false, logger)
+	chatSvc.EnableRemote(remote, "gemini-3.5-flash-lite", time.Second, gate)
+	srv := httptest.NewServer(NewRouterWithChat(
+		inference.NewWithSemaphore(local, 5, sem, time.Second, logger),
+		translation.New(local, sem, time.Second, logger),
+		chatSvc,
+		20,
+		logger,
+	))
+	t.Cleanup(srv.Close)
+
+	e := env{server: srv, logs: logs}
+	resp, payload := e.postChat(t, `{"messages":[{"role":"user","content":"hola"}]}`)
+	if resp.StatusCode != 200 || payload["provider"] != "local" || payload["model"] != "qwen2.5:0.5b" {
+		t.Fatalf("expected fallback to local, got status=%d payload=%v", resp.StatusCode, payload)
+	}
+
+	e503 := newEnv(t, &capture{chatErr: fmt.Errorf("%w: ollama caido", provider.ErrUnavailable)}, 20)
+	r503, p503 := e503.postChat(t, `{"messages":[{"role":"user","content":"hola"}]}`)
+	if code, _ := errorField(t, p503); r503.StatusCode != 503 || code != "dependency_unavailable" || r503.Header.Get("Retry-After") == "" {
+		t.Fatalf("status=%d header=%q payload=%v", r503.StatusCode, r503.Header.Get("Retry-After"), p503)
 	}
 }

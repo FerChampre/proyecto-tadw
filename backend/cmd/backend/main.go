@@ -49,6 +49,7 @@ func main() {
 	recommenderClient := clients.NewHTTPRecommenderClient(appConfig.RecommenderURL, appConfig.RecommenderTimeout)
 	auditorClient := clients.NewHTTPAuditorClient(appConfig.AuditorURL, appConfig.AuditorTimeout)
 	translatorClient := clients.NewHTTPTranslatorClient(appConfig.TranslatorURL, appConfig.TranslatorTimeout)
+	chatbotClient := clients.NewHTTPChatbotClient(appConfig.ChatbotURL, appConfig.ChatbotTimeout)
 	reviewPublisher := messaging.NewAMQPReviewSubmittedPublisher(appConfig.RabbitMQURI, appConfig.RabbitMQTimeout)
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
@@ -58,6 +59,7 @@ func main() {
 		RecommenderClient: recommenderClient,
 		AuditorClient:     auditorClient,
 		TranslatorClient:  translatorClient,
+		ChatbotClient:     chatbotClient,
 		ReviewPublisher:   reviewPublisher,
 		Logger:            logger,
 	})

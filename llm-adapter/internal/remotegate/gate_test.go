@@ -1,4 +1,4 @@
-package inference
+package remotegate
 
 import (
 	"bytes"
@@ -60,21 +60,21 @@ func pacific(t *testing.T, value string) time.Time {
 	return parsed
 }
 
-func newTestGate(t *testing.T, start time.Time, dailyLimit, rpm int) (*remoteGate, *fakeClock, *bytes.Buffer) {
+func newTestGate(t *testing.T, start time.Time, dailyLimit, rpm int) (*Gate, *fakeClock, *bytes.Buffer) {
 	t.Helper()
 	clock := &fakeClock{t: start}
 	logs := &bytes.Buffer{}
-	gate := newRemoteGate(dailyLimit, rpm, slog.New(slog.NewTextHandler(logs, nil)))
+	gate := New(dailyLimit, rpm, slog.New(slog.NewTextHandler(logs, nil)))
 	gate.now = clock.now
 	gate.sleep = clock.sleep
 	return gate, clock, logs
 }
 
-func mustAcquire(t *testing.T, gate *remoteGate, want bool) {
+func mustAcquire(t *testing.T, gate *Gate, want bool) {
 	t.Helper()
-	got, err := gate.acquire(context.Background())
+	got, err := gate.Acquire(context.Background())
 	if err != nil || got != want {
-		t.Fatalf("acquire = %v, %v; want %v", got, err, want)
+		t.Fatalf("Acquire = %v, %v; want %v", got, err, want)
 	}
 }
 
@@ -140,8 +140,8 @@ func TestGateEsperaRespetaElContexto(t *testing.T) {
 	mustAcquire(t, gate, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if ok, err := gate.acquire(ctx); ok || !errors.Is(err, context.Canceled) {
-		t.Fatalf("acquire = %v, %v", ok, err)
+	if ok, err := gate.Acquire(ctx); ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Acquire = %v, %v", ok, err)
 	}
 }
 
@@ -163,8 +163,8 @@ func TestGatePausas(t *testing.T) {
 	} {
 		gate, clock, logs := newTestGate(t, pacific(t, "2026-12-06 22:00:00"), 500, 6000)
 		mustAcquire(t, gate, true)
-		gate.failure(tc.err)
-		gate.failure(tc.err) // un segundo error en la misma pausa no la reinicia ni se loguea otra vez
+		gate.Failure(tc.err)
+		gate.Failure(tc.err) // un segundo error en la misma pausa no la reinicia ni se loguea otra vez
 		mustAcquire(t, gate, false)
 		clock.advance(tc.pause - time.Second)
 		mustAcquire(t, gate, false)
@@ -182,7 +182,7 @@ func TestGatePausas(t *testing.T) {
 
 func TestGatePausaPorConfigLogueaComoError(t *testing.T) {
 	gate, _, logs := newTestGate(t, pacific(t, "2026-12-06 10:00:00"), 500, 6000)
-	gate.failure(fmt.Errorf("%w: 403", provider.ErrConfig))
+	gate.Failure(fmt.Errorf("%w: 403", provider.ErrConfig))
 	if !strings.Contains(logs.String(), "level=ERROR") {
 		t.Fatalf("log: %s", logs.String())
 	}
@@ -191,7 +191,7 @@ func TestGatePausaPorConfigLogueaComoError(t *testing.T) {
 func TestGatePausaDiariaDuraHastaLaMedianocheYReiniciaElContador(t *testing.T) {
 	gate, clock, _ := newTestGate(t, pacific(t, "2026-12-06 22:00:00"), 500, 6000)
 	mustAcquire(t, gate, true)
-	gate.failure(&provider.QuotaError{Daily: true})
+	gate.Failure(&provider.QuotaError{Daily: true})
 	clock.advance(119 * time.Minute)
 	mustAcquire(t, gate, false)
 	clock.advance(2 * time.Minute) // 00:01 del día siguiente

@@ -45,23 +45,23 @@ func TestTrackerTransitionsAndTerminalIndexed(t *testing.T) {
 	if !tracker.Apply("msg-2", CurationFinished) {
 		t.Fatalf("expected curation_finished to apply")
 	}
-	if tracker.Features() != (Features{Vote: true, Recommendations: false}) || !tracker.CanTranslate() {
-		t.Fatalf("unexpected features in curation_finished: %+v canTranslate=%v", tracker.Features(), tracker.CanTranslate())
+	if tracker.Features() != (Features{Vote: true, Recommendations: false}) || !tracker.CanTranslate() || tracker.CanChat() {
+		t.Fatalf("unexpected features in curation_finished: %+v canTranslate=%v canChat=%v", tracker.Features(), tracker.CanTranslate(), tracker.CanChat())
 	}
 
 	if !tracker.Apply("msg-3", Indexed) {
 		t.Fatalf("expected indexed to apply")
 	}
-	if tracker.Features() != (Features{Vote: true, Recommendations: true}) || !tracker.CanTranslate() {
-		t.Fatalf("unexpected features in indexed: %+v canTranslate=%v", tracker.Features(), tracker.CanTranslate())
+	if tracker.Features() != (Features{Vote: true, Recommendations: true}) || !tracker.CanTranslate() || !tracker.CanChat() {
+		t.Fatalf("unexpected features in indexed: %+v canTranslate=%v canChat=%v", tracker.Features(), tracker.CanTranslate(), tracker.CanChat())
 	}
 
 	encoded, err := json.Marshal(tracker.Features())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), "translate") {
-		t.Fatalf("Features JSON must not expose translate: %s", string(encoded))
+	if strings.Contains(string(encoded), "translate") || strings.Contains(string(encoded), "chat") {
+		t.Fatalf("Features JSON must not expose translate or chat: %s", string(encoded))
 	}
 
 	// Indexed is terminal; must never regress.

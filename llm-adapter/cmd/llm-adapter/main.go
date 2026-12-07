@@ -15,12 +15,14 @@ import (
 	"time"
 	_ "time/tzdata" // la imagen alpine no trae zonas horarias y la cuota diaria usa America/Los_Angeles
 
+	"dcic-flix26/llm-adapter/internal/chat"
 	"dcic-flix26/llm-adapter/internal/concurrency"
 	"dcic-flix26/llm-adapter/internal/config"
 	"dcic-flix26/llm-adapter/internal/httpapi"
 	"dcic-flix26/llm-adapter/internal/inference"
 	"dcic-flix26/llm-adapter/internal/logging"
 	"dcic-flix26/llm-adapter/internal/provider"
+	"dcic-flix26/llm-adapter/internal/remotegate"
 	"dcic-flix26/llm-adapter/internal/translation"
 )
 
@@ -46,11 +48,19 @@ func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer,
 		return 1
 	}
 
-	var inferProv provider.Provider = provider.Fake{}
-	var transProv provider.TranslationProvider = provider.Fake{}
+	var (
+		inferProv  provider.Provider            = provider.Fake{}
+		transProv  provider.TranslationProvider = provider.Fake{}
+		chatProv   provider.ChatProvider        = provider.Fake{}
+		chatModel  string                       = "fake"
+		isFakeChat bool                         = true
+	)
 	if cfg.Provider == config.ProviderOpenAI {
+		isFakeChat = false
+		chatModel = cfg.Model
 		inferOpenAI := provider.NewOpenAI(cfg.BaseURL, cfg.Model, cfg.MaxConcurrency)
 		inferProv = inferOpenAI
+		chatProv = inferOpenAI
 		if cfg.TranslationModel == cfg.Model {
 			transProv = inferOpenAI
 		} else {
@@ -59,15 +69,18 @@ func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer,
 	}
 	sem := concurrency.NewSemaphore(cfg.MaxConcurrency)
 	service := inference.NewWithSemaphore(inferProv, cfg.ItemsPerCall, sem, cfg.Timeout, logger)
-	if cfg.RemoteEnabled() {
-		remote := provider.NewGemini(cfg.RemoteBaseURL, cfg.RemoteModel, cfg.RemoteAPIKey)
-		service.EnableRemote(remote, cfg.RemoteTimeout, cfg.RemoteDailyLimit, cfg.RemoteRPM)
-	}
 	transService := translation.New(transProv, sem, cfg.Timeout, logger)
+	chatService := chat.New(chatProv, chatModel, sem, cfg.Timeout, isFakeChat, logger)
+	if cfg.RemoteEnabled() {
+		gate := remotegate.New(cfg.RemoteDailyLimit, cfg.RemoteRPM, logger)
+		remote := provider.NewGemini(cfg.RemoteBaseURL, cfg.RemoteModel, cfg.RemoteAPIKey)
+		service.EnableRemoteWithGate(remote, cfg.RemoteTimeout, gate)
+		chatService.EnableRemote(remote, cfg.RemoteModel, cfg.RemoteTimeout, gate)
+	}
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           httpapi.NewRouter(service, transService, cfg.BatchSize, logger),
+		Handler:           httpapi.NewRouterWithChat(service, transService, chatService, cfg.BatchSize, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
