@@ -11,10 +11,11 @@ Regla general: **se separa por propiedad de los datos y por patrón de carga, no
 | Servicio | Accede a Mongo | Rol |
 |---|---|---|
 | `sanitizer` | Sí: lee y escribe `movies`, `reviews` y `curation`; además `createIndex` y `collMod` sobre `movies` y `reviews` | Curación en el cold start: deduplica, normaliza, purga e imputa ratings pidiéndoselos a `llm-adapter`. Trabaja sobre el esquema físico "sucio". Publica los estados `curation_started` y `curation_finished` y un registro de auditoría por cada cambio. |
-| `llm-adapter` | No | Único componente que conoce el LLM. El sanitizador le pide tareas (`POST /v1/rating-inference`) sin saber qué modelo ni qué proveedor hay detrás. |
+| `llm-adapter` | No | Único componente que conoce el LLM. El sanitizador le pide `POST /v1/rating-inference` y `translator` le pide `POST /v1/translate`, compartiendo el semáforo global de concurrencia hacia Ollama. |
+| `translator` | No | Microservicio de traducción dinámica (`RF-LLM-01`): mantiene caché persistente SQLite WAL en volumen local con poda LRU, deduplica en lote y por concurrencia (`singleflight`) y delega en `llm-adapter`. |
 | `catalog-api` | Sí: lee `movies` y `reviews`; escribe solo `reviews` | Lecturas del catálogo por HTTP (tolerantes durante el cold start) y escritura de reseñas desde un consumidor de RabbitMQ. Es el único dueño de `reviews` después de la curación. `movies` queda de solo lectura: no se guardan estadísticas de reseñas (D10). |
 | `auditor` | Sí: lee y escribe `audit_records` | Consume los registros de auditoría, los guarda y los sirve para `/audit`. |
-| `backend` (gateway / BFF) | No | Único punto de entrada del frontend. Arma las respuestas con `catalog-api`, `recommender` y `auditor`, sirve la lista de usuarios, publica las reseñas en RabbitMQ (responde `202 Accepted`) y habilita funciones según el estado del sistema. |
+| `backend` (gateway / BFF) | No | Único punto de entrada del frontend. Arma las respuestas con `catalog-api`, `recommender`, `auditor` y `translator`, sirve la lista de usuarios, publica las reseñas en RabbitMQ (`202 Accepted`) y habilita funciones según el estado del sistema. |
 | `recommender` | No | Obtiene los datos con el contrato de exportación de `catalog-api` (`/v1/export/ratings`, `/v1/export/movies`, en NDJSON), entrena, guarda el modelo en su volumen y responde desde memoria (objetivo < 100 ms). |
 | `frontend` | No | Único servicio publicado en el host. Sirve la aplicación y hace de proxy de `/api/*` hacia el backend. |
 
@@ -30,12 +31,12 @@ Regla general: **se separa por propiedad de los datos y por patrón de carga, no
 - **Se conservó la idea de usar el LLM "como función"**, no como agente con MCP: el sanitizador manda lotes de `LLM_BATCH_SIZE` reseñas (una sola variable en el compose, compartida con el adaptador) y recibe una salida estructurada `{rating, justification}`. El adaptador valida (`rating` entero de 1 a 5, `justification` no vacía; la pide en español y la recorta a 300 caracteres) y marca con `error: "invalid_output"` lo que no cumple. No decide nada sobre los datos: el sanitizador lee cada resultado, decide qué hacer y es el que escribe en Mongo. Los motivos: integridad, auditoría completa por construcción, reproducibilidad del cold start, y que la rúbrica penaliza las dependencias superfluas.
 - Si el adaptador no puede resolver una reseña, el sanitizador la elimina: hace un solo intento por reseña. Si el adaptador no responde, en cambio, reintenta con backoff sin límite ([contratos/06-reglas-de-curacion.md](contratos/06-reglas-de-curacion.md) §3).
 - Si se usan tools, deben ser **de dominio y acotadas**, no genéricas (`find`/`update` libres). No usar el MCP oficial de Mongo dentro del sistema; sirve solo como herramienta de desarrollo.
-- Las funciones LLM opcionales (traducción y chat cinéfilo, RF-LLM) se agregan, si se hacen, como endpoints nuevos de `llm-adapter` que llama el `backend`. Para la traducción, el frontend manda el idioma en la cookie `lang` y espera `Content-Language` en la respuesta ([contratos/05-apis.md](contratos/05-apis.md) §1.1). Si el chat necesita datos del catálogo, los pide a `catalog-api` y `recommender`, nunca directo a Mongo.
+- La función de traducción dinámica (`RF-LLM-01`) se implementa con el servicio dedicado `translator` (con caché SQLite en volumen propio) invocado por `backend` según la cookie `lang`, devolviendo `Content-Language` y `Vary: Cookie` ([contratos/05-apis.md](contratos/05-apis.md) §1.1) y delegando la inferencia en `POST /v1/translate` de `llm-adapter`. Si más adelante se implementa el chat cinéfilo (`RF-LLM-02`), se agrega en `llm-adapter` pidiendo datos a `catalog-api` y `recommender`, nunca directo a Mongo.
 - El prompt injection no es un requisito del enunciado. No presentarlo como amenaza central; como mucho, mencionarlo en una línea del README.
 
 ## Comunicación: HTTP vs RabbitMQ
 
-- **Consultas** (quien llama necesita la respuesta ya) → **HTTP**: `backend` → `catalog-api`, `recommender` y `auditor`; `sanitizer` → `llm-adapter`; `recommender` → `catalog-api` (exportación); y el estado para el frontend (`GET /api/status`, que el frontend consulta cada 3 segundos hasta `indexed` y después cada 30).
+- **Consultas** (quien llama necesita la respuesta ya) → **HTTP**: `backend` → `catalog-api`, `recommender`, `auditor` y `translator`; `translator` → `llm-adapter`; `sanitizer` → `llm-adapter`; `recommender` → `catalog-api` (exportación); y el estado para el frontend (`GET /api/status`, que el frontend consulta cada 3 segundos hasta `indexed` y después cada 30).
 - **Comandos o eventos** (sin esperar respuesta, o con consumidores desconocidos) → **RabbitMQ** ([contratos/04-mensajes.md](contratos/04-mensajes.md)):
   - `review.submitted`: `backend` → `catalog-api`. La ingesta asincrónica de votos y reseñas la exige el enunciado.
   - `curation.change_applied`: `sanitizer` → `auditor`, un mensaje por registro de auditoría. El sanitizador no sabe quién lo lee.
@@ -85,7 +86,7 @@ Durante el cold start, `catalog-api` sirve datos sucios, porque el enunciado exi
 | Red | Servicios | Interna |
 |---|---|---|
 | `frontend_net` | `frontend`, `backend` | No: Docker no permite publicar puertos desde una red interna. |
-| `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `sanitizer`, `llm-adapter`, `rabbitmq` | Sí |
+| `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `translator`, `sanitizer`, `llm-adapter`, `rabbitmq` | Sí |
 | `data_net` | `mongo`, `catalog-api`, `sanitizer`, `auditor` | Sí |
 | `llm_net` | `llm-adapter`, `ollama` | Sí |
 

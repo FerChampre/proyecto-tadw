@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"dcic-flix26/llm-adapter/internal/concurrency"
 	"dcic-flix26/llm-adapter/internal/provider"
 )
 
@@ -26,18 +27,25 @@ type Service struct {
 	provider     provider.Provider
 	itemsPerCall int
 	timeout      time.Duration
-	slots        chan struct{}
+	sem          *concurrency.Semaphore
 	logger       *slog.Logger
 }
 
-// New arma el servicio. maxConcurrency es el máximo de llamadas al modelo en curso
-// entre todos los pedidos; timeout, el de cada llamada.
+// New arma el servicio con un semáforo propio de capacidad maxConcurrency.
 func New(p provider.Provider, itemsPerCall, maxConcurrency int, timeout time.Duration, logger *slog.Logger) *Service {
+	return NewWithSemaphore(p, itemsPerCall, concurrency.NewSemaphore(maxConcurrency), timeout, logger)
+}
+
+// NewWithSemaphore arma el servicio compartiendo el semáforo global con otros servicios.
+func NewWithSemaphore(p provider.Provider, itemsPerCall int, sem *concurrency.Semaphore, timeout time.Duration, logger *slog.Logger) *Service {
+	if sem == nil {
+		sem = concurrency.NewSemaphore(1)
+	}
 	return &Service{
 		provider:     p,
 		itemsPerCall: itemsPerCall,
 		timeout:      timeout,
-		slots:        make(chan struct{}, maxConcurrency),
+		sem:          sem,
 		logger:       logger,
 	}
 }
@@ -103,12 +111,10 @@ func (s *Service) safeCall(ctx context.Context, group int, items []provider.Item
 // call hace la llamada de un grupo y escribe sus resultados en out, que es solo de este
 // grupo: no hay carreras entre goroutines.
 func (s *Service) call(ctx context.Context, group int, items []provider.Item, out []Result) (Stats, error) {
-	select {
-	case s.slots <- struct{}{}:
-	case <-ctx.Done():
-		return Stats{}, ctx.Err()
+	if err := s.sem.Acquire(ctx); err != nil {
+		return Stats{}, err
 	}
-	defer func() { <-s.slots }()
+	defer s.sem.Release()
 
 	callCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()

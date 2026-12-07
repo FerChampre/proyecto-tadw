@@ -143,3 +143,44 @@ func TestAuditorClient(t *testing.T) {
 		t.Fatalf("expected BadRequestError, got %v", err)
 	}
 }
+
+func TestTranslatorClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("X-Test-Mode") {
+		default:
+			if r.URL.Path != "/v1/translate" || r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+		}
+		if r.URL.Query().Get("slow") == "1" {
+			time.Sleep(100 * time.Millisecond)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"target_lang":"es","items":[{"id":"plot","text":"Trama","cached":true,"error":null}]}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPTranslatorClient(server.URL, time.Second)
+	res, err := client.Translate(context.Background(), "es", []TranslateItem{{ID: "plot", Text: "Plot", PreserveTerms: []string{"Matrix"}}})
+	if err != nil || len(res) != 1 || res[0].Text == nil || *res[0].Text != "Trama" || !res[0].Cached {
+		t.Fatalf("unexpected result: %+v, err=%v", res, err)
+	}
+
+	errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer errServer.Close()
+	if _, err := NewHTTPTranslatorClient(errServer.URL, time.Second).Translate(context.Background(), "es", []TranslateItem{{ID: "1", Text: "Hi"}}); !errors.Is(err, ErrDependencyUnavailable) {
+		t.Fatalf("expected ErrDependencyUnavailable for 503, got %v", err)
+	}
+
+	slowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(120 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowServer.Close()
+	if _, err := NewHTTPTranslatorClient(slowServer.URL, 20*time.Millisecond).Translate(context.Background(), "es", []TranslateItem{{ID: "1", Text: "Hi"}}); !errors.Is(err, ErrDependencyUnavailable) {
+		t.Fatalf("expected ErrDependencyUnavailable on timeout, got %v", err)
+	}
+}

@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"strconv"
+	"strings"
 )
 
 // FakeJustification es la justificación fija del proveedor fake (spec §5).
@@ -35,4 +37,12 @@ func (Fake) Infer(ctx context.Context, items []Item) ([]Output, error) {
 		}
 	}
 	return outputs, nil
+}
+
+// Translate devuelve una traducción determinista sin contactar ningún modelo externo.
+func (Fake) Translate(ctx context.Context, targetLang string, item TranslationItem) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("[%s] %s", targetLang, strings.TrimSpace(item.Text)), nil
 }

@@ -20,6 +20,8 @@ const (
 	defaultRecommenderTimeout = 2
 	defaultAuditorURL         = "http://auditor:8000"
 	defaultAuditorTimeoutS    = 5
+	defaultTranslatorURL      = "http://translator:8000"
+	defaultTranslatorTimeoutS = 25
 )
 
 // Config holds runtime settings loaded from environment variables.
@@ -34,6 +36,8 @@ type Config struct {
 	RecommenderTimeout time.Duration
 	AuditorURL         string
 	AuditorTimeout     time.Duration
+	TranslatorURL      string
+	TranslatorTimeout  time.Duration
 }
 
 // Load reads configuration from process environment variables.
@@ -93,6 +97,16 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	translatorURL, err := httpURLOrDefault(lookup, "TRANSLATOR_URL", defaultTranslatorURL)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid TRANSLATOR_URL: %w", err)
+	}
+
+	translatorTimeoutS, err := positiveIntOrDefault(lookup, "TRANSLATOR_TIMEOUT_S", defaultTranslatorTimeoutS)
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
 		Port:               port,
 		RabbitMQURI:        rabbitURI,
@@ -104,6 +118,8 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		RecommenderTimeout: time.Duration(recommenderTimeoutS) * time.Second,
 		AuditorURL:         auditorURL,
 		AuditorTimeout:     time.Duration(auditorTimeoutS) * time.Second,
+		TranslatorURL:      translatorURL,
+		TranslatorTimeout:  time.Duration(translatorTimeoutS) * time.Second,
 	}, nil
 }
 

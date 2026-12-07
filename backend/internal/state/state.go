@@ -59,8 +59,9 @@ func (tracker *Tracker) Current() State {
 // Features returns the feature flags derived from the current system state.
 func (tracker *Tracker) Features() Features {
 	current := tracker.Current()
+	curationDone := current == CurationFinished || current == Indexed
 	return Features{
-		Vote:            current == CurationFinished || current == Indexed,
+		Vote:            curationDone,
 		Recommendations: current == Indexed,
 	}
 }
@@ -73,6 +74,12 @@ func (tracker *Tracker) CanVote() bool {
 // CanRecommend reports whether recommendation endpoints are enabled.
 func (tracker *Tracker) CanRecommend() bool {
 	return tracker.Features().Recommendations
+}
+
+// CanTranslate reports whether dynamic translation is enabled (curation_finished or indexed).
+func (tracker *Tracker) CanTranslate() bool {
+	current := tracker.Current()
+	return current == CurationFinished || current == Indexed
 }
 
 // Apply updates the state from a system.state message.

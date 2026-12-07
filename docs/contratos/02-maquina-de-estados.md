@@ -120,6 +120,10 @@ Calcula el estado (§4), habilita las funcionalidades según la §7 y se lo info
 
 No depende del estado: consume los registros de auditoría desde que arranca y sirve `/audit` siempre.
 
+### `translator`
+
+No lee el stream: responde bajo demanda desde su caché SQLite en volumen local y delega las traducciones nuevas (`es`) en `llm-adapter`. `backend` lo invoca recién desde `curation_finished`.
+
 ### Reglas de orden
 
 Estas dos reglas son las que permiten que nadie tenga que retroceder ni revisar el stream:
@@ -134,6 +138,7 @@ Estas dos reglas son las que permiten que nadie tenga que retroceder ni revisar 
 | Funcionalidad | `initializing` / `curation_started` | `curation_finished` | `indexed` |
 |---|---|---|---|
 | Catálogo, fichas, reseñas previas, estado y `/audit` | ✅ (lectura tolerante) | ✅ | ✅ |
+| Traducción dinámica (cookie `lang=es`) | ⚠ `200` `Content-Language: en` | ✅ `200` `Content-Language: es` | ✅ `200` `Content-Language: es` |
 | Emitir voto y reseña | ❌ 503 | ✅ 202 | ✅ 202 |
 | Recomendaciones | ❌ 503 | ❌ 503 | ✅ |
 

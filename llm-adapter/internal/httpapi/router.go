@@ -10,6 +10,7 @@ import (
 
 	"dcic-flix26/llm-adapter/internal/inference"
 	"dcic-flix26/llm-adapter/internal/provider"
+	"dcic-flix26/llm-adapter/internal/translation"
 )
 
 // Inferer es lo que el router necesita de inference.Service.
@@ -17,22 +18,33 @@ type Inferer interface {
 	Infer(ctx context.Context, items []provider.Item) ([]inference.Result, inference.Stats, error)
 }
 
+// Translator es lo que el router necesita de translation.Service.
+type Translator interface {
+	Translate(ctx context.Context, targetLang string, items []provider.TranslationItem) ([]translation.Result, translation.Stats, error)
+}
+
 type handler struct {
-	inferer   Inferer
-	batchSize int
-	logger    *slog.Logger
+	inferer    Inferer
+	translator Translator
+	batchSize  int
+	logger     *slog.Logger
 }
 
 type inferenceResponse struct {
 	Items []inference.Result `json:"items"`
 }
 
+type translateResponse struct {
+	Items []translation.Result `json:"items"`
+}
+
 // NewRouter arma las rutas. batchSize es LLM_BATCH_SIZE.
-func NewRouter(inferer Inferer, batchSize int, logger *slog.Logger) http.Handler {
-	h := &handler{inferer: inferer, batchSize: batchSize, logger: logger}
+func NewRouter(inferer Inferer, translator Translator, batchSize int, logger *slog.Logger) http.Handler {
+	h := &handler{inferer: inferer, translator: translator, batchSize: batchSize, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.health)
 	mux.HandleFunc("POST /v1/rating-inference", h.ratingInference)
+	mux.HandleFunc("POST /v1/translate", h.translate)
 	mux.HandleFunc("/", h.notFound)
 	return h.recoverPanics(mux)
 }
@@ -67,6 +79,37 @@ func (h *handler) ratingInference(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		h.logger.Info("inferencia resuelta", attrs...)
 		writeJSON(w, http.StatusOK, inferenceResponse{Items: results})
+	default:
+		h.handleModelError(w, r, attrs, err)
+	}
+}
+
+func (h *handler) translate(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	targetLang, items, reqErr := parseTranslateRequest(w, r, h.batchSize)
+	if reqErr != nil {
+		h.logger.Info("pedido de traducción inválido", "field", reqErr.field, "reason", reqErr.message)
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, reqErr.Error(),
+			map[string]any{"field": reqErr.field})
+		return
+	}
+
+	results, stats, err := h.translator.Translate(r.Context(), targetLang, items)
+	attrs := []any{
+		"target_lang", targetLang, "items", len(items), "calls", stats.Calls,
+		"invalid", stats.Invalid, "unreadable", stats.Unreadable,
+		"duration_ms", time.Since(start).Milliseconds(),
+	}
+	if err == nil {
+		h.logger.Info("traducción resuelta", attrs...)
+		writeJSON(w, http.StatusOK, translateResponse{Items: results})
+		return
+	}
+	h.handleModelError(w, r, attrs, err)
+}
+
+func (h *handler) handleModelError(w http.ResponseWriter, r *http.Request, attrs []any, err error) {
+	switch {
 	case errors.Is(err, provider.ErrUnavailable):
 		h.logger.Warn("el modelo no está disponible: 503", append(attrs, "err", err.Error())...)
 		writeError(w, http.StatusServiceUnavailable, codeDependencyUnavailable,

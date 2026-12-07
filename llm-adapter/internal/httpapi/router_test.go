@@ -15,17 +15,21 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"dcic-flix26/llm-adapter/internal/concurrency"
 	"dcic-flix26/llm-adapter/internal/inference"
 	"dcic-flix26/llm-adapter/internal/logging"
 	"dcic-flix26/llm-adapter/internal/provider"
+	"dcic-flix26/llm-adapter/internal/translation"
 )
 
 // capture es un proveedor que guarda lo que recibe y responde con fake.
 type capture struct {
-	mu       sync.Mutex
-	received []provider.Item
-	err      error
-	panics   bool
+	mu           sync.Mutex
+	received     []provider.Item
+	transItems   []provider.TranslationItem
+	err          error
+	panics       bool
+	translateErr error
 }
 
 func (c *capture) Infer(ctx context.Context, items []provider.Item) ([]provider.Output, error) {
@@ -41,6 +45,22 @@ func (c *capture) Infer(ctx context.Context, items []provider.Item) ([]provider.
 	return provider.Fake{}.Infer(ctx, items)
 }
 
+func (c *capture) Translate(ctx context.Context, targetLang string, item provider.TranslationItem) (string, error) {
+	c.mu.Lock()
+	c.transItems = append(c.transItems, item)
+	c.mu.Unlock()
+	if c.panics {
+		panic("bug")
+	}
+	if c.translateErr != nil {
+		return "", c.translateErr
+	}
+	if c.err != nil {
+		return "", c.err
+	}
+	return provider.Fake{}.Translate(ctx, targetLang, item)
+}
+
 // got devuelve una copia de lo recibido, con el lock tomado.
 func (c *capture) got() []provider.Item {
 	c.mu.Lock()
@@ -48,17 +68,25 @@ func (c *capture) got() []provider.Item {
 	return append([]provider.Item(nil), c.received...)
 }
 
+func (c *capture) gotTranslated() []provider.TranslationItem {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]provider.TranslationItem(nil), c.transItems...)
+}
+
 type env struct {
 	server *httptest.Server
 	logs   *syncWriter
 }
 
-func newEnv(t *testing.T, p provider.Provider, batchSize int) env {
+func newEnv(t *testing.T, p *capture, batchSize int) env {
 	t.Helper()
 	logs := &syncWriter{}
 	logger := logging.NewWithLevel(logs, slog.LevelInfo)
-	service := inference.New(p, 5, 2, 2*time.Second, logger)
-	server := httptest.NewServer(NewRouter(service, batchSize, logger))
+	sem := concurrency.NewSemaphore(2)
+	service := inference.NewWithSemaphore(p, 5, sem, 2*time.Second, logger)
+	transService := translation.New(p, sem, 2*time.Second, logger)
+	server := httptest.NewServer(NewRouter(service, transService, batchSize, logger))
 	t.Cleanup(server.Close)
 	return env{server: server, logs: logs}
 }
@@ -307,7 +335,15 @@ func TestS3_OllamaCaido(t *testing.T) {
 	}
 	addr := listener.Addr().String()
 	listener.Close()
-	e := newEnv(t, provider.NewOpenAI("http://"+addr+"/v1", "m", 2), 20)
+	logs := &syncWriter{}
+	logger := logging.NewWithLevel(logs, slog.LevelInfo)
+	openAI := provider.NewOpenAI("http://"+addr+"/v1", "m", 2)
+	sem := concurrency.NewSemaphore(2)
+	service := inference.NewWithSemaphore(openAI, 5, sem, 2*time.Second, logger)
+	transService := translation.New(openAI, sem, 2*time.Second, logger)
+	server := httptest.NewServer(NewRouter(service, transService, 20, logger))
+	t.Cleanup(server.Close)
+	e := env{server: server, logs: logs}
 
 	health, err := http.Get(e.server.URL + "/health")
 	if err != nil || health.StatusCode != 200 {
@@ -347,5 +383,139 @@ func TestLogsPorPedidoSinTextos(t *testing.T) {
 	}
 	if !strings.Contains(unreadable.logs.String(), "ilegible") {
 		t.Fatalf("respuesta ilegible sin warn: %s", unreadable.logs.String())
+	}
+}
+
+func (e env) postTranslate(t *testing.T, body string) (*http.Response, map[string]any) {
+	t.Helper()
+	resp, err := http.Post(e.server.URL+"/v1/translate", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("respuesta que no es JSON: %v", err)
+	}
+	return resp, payload
+}
+
+func TestTranslateEndpointExitoYOrden(t *testing.T) {
+	p := &capture{}
+	e := newEnv(t, p, 20)
+	resp, payload := e.postTranslate(t, `{
+		"target_lang": "es",
+		"items": [
+			{"id": "p1", "text": "Hello world", "preserve_terms": ["Matrix", "  Keanu Reeves  ", " "]},
+			{"id": "p2", "text": "Good movie"}
+		]
+	}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d: %v", resp.StatusCode, payload)
+	}
+	items := payload["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items=%v", items)
+	}
+	first := items[0].(map[string]any)
+	if first["id"] != "p1" || first["text"] != "[es] Hello world" || first["error"] != nil {
+		t.Fatalf("first=%v", first)
+	}
+	got := p.gotTranslated()
+	if len(got) != 2 {
+		t.Fatalf("captured=%v", got)
+	}
+}
+
+func TestTranslateEndpointValidaciones400(t *testing.T) {
+	tooManyTerms := make([]string, 21)
+	for i := range tooManyTerms {
+		tooManyTerms[i] = fmt.Sprintf("t%d", i)
+	}
+	tooManyTermsJSON, _ := json.Marshal(tooManyTerms)
+
+	cases := []struct {
+		name, body, field string
+	}{
+		{"target_lang faltante", `{"items":[{"id":"a","text":"hi"}]}`, "target_lang"},
+		{"target_lang en rechazado", `{"target_lang":"en","items":[{"id":"a","text":"hi"}]}`, "target_lang"},
+		{"target_lang pt rechazado", `{"target_lang":"pt","items":[{"id":"a","text":"hi"}]}`, "target_lang"},
+		{"target_lang fr rechazado", `{"target_lang":"fr","items":[{"id":"a","text":"hi"}]}`, "target_lang"},
+		{"target_lang it rechazado", `{"target_lang":"it","items":[{"id":"a","text":"hi"}]}`, "target_lang"},
+		{"target_lang de no soportado", `{"target_lang":"de","items":[{"id":"a","text":"hi"}]}`, "target_lang"},
+		{"target_lang desconocido", `{"target_lang":"jp","items":[{"id":"a","text":"hi"}]}`, "target_lang"},
+		{"target_lang ES mayusculas", `{"target_lang":"ES","items":[{"id":"a","text":"hi"}]}`, "target_lang"},
+		{"items vacio", `{"target_lang":"es","items":[]}`, "items"},
+		{"items supera batch", fmt.Sprintf(`{"target_lang":"es","items":%s}`, func() string {
+			arr := make([]map[string]string, 6)
+			for i := range arr {
+				arr[i] = map[string]string{"id": fmt.Sprintf("x%d", i), "text": "hi"}
+			}
+			b, _ := json.Marshal(arr)
+			return string(b)
+		}()), "items"},
+		{"id duplicado", `{"target_lang":"es","items":[{"id":"a","text":"x"},{"id":"a","text":"y"}]}`, "items[1].id"},
+		{"text vacio", `{"target_lang":"es","items":[{"id":"a","text":"   "}]}`, "items[0].text"},
+		{"preserve_terms no lista", `{"target_lang":"es","items":[{"id":"a","text":"hi","preserve_terms":"Matrix"}]}`, "items[0].preserve_terms"},
+		{"preserve_terms > 20", fmt.Sprintf(`{"target_lang":"es","items":[{"id":"a","text":"hi","preserve_terms":%s}]}`, string(tooManyTermsJSON)), "items[0].preserve_terms"},
+	}
+
+	p := &capture{}
+	e := newEnv(t, p, 5)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, payload := e.postTranslate(t, tc.body)
+			code, field := errorField(t, payload)
+			if resp.StatusCode != 400 || code != "invalid_request" || field != tc.field {
+				t.Fatalf("status=%d code=%s field=%q (want %q)", resp.StatusCode, code, field, tc.field)
+			}
+		})
+	}
+	if len(p.gotTranslated()) != 0 {
+		t.Fatal("pedido inválido alcanzó al proveedor")
+	}
+}
+
+func TestTranslateRecortaA4000Runas(t *testing.T) {
+	p := &capture{}
+	e := newEnv(t, p, 20)
+	body, _ := json.Marshal(map[string]any{
+		"target_lang": "es",
+		"items":       []map[string]string{{"id": "1", "text": strings.Repeat("á", 5000)}},
+	})
+	resp, _ := e.postTranslate(t, string(body))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+	if n := utf8.RuneCountInString(p.gotTranslated()[0].Text); n != MaxTranslateTextRunes {
+		t.Fatalf("runes=%d, want %d", n, MaxTranslateTextRunes)
+	}
+}
+
+func TestTranslateErrores503_500_YLogsSinTextoCrudo(t *testing.T) {
+	const secret = "SECRETO-SINOPSIS-CONFIDENCIAL"
+	e := newEnv(t, &capture{}, 20)
+	body, _ := json.Marshal(map[string]any{
+		"target_lang": "es",
+		"items":       []map[string]string{{"id": "1", "text": secret}},
+	})
+	resp, _ := e.postTranslate(t, string(body))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+	if strings.Contains(e.logs.String(), secret) {
+		t.Fatalf("los logs filtraron el texto: %s", e.logs.String())
+	}
+
+	e503 := newEnv(t, &capture{translateErr: fmt.Errorf("%w: ollama down", provider.ErrUnavailable)}, 20)
+	r503, p503 := e503.postTranslate(t, `{"target_lang":"es","items":[{"id":"1","text":"hi"}]}`)
+	if code, _ := errorField(t, p503); r503.StatusCode != 503 || code != "dependency_unavailable" || r503.Header.Get("Retry-After") == "" {
+		t.Fatalf("status=%d header=%q payload=%v", r503.StatusCode, r503.Header.Get("Retry-After"), p503)
+	}
+
+	e500 := newEnv(t, &capture{translateErr: fmt.Errorf("%w: bad model", provider.ErrConfig)}, 20)
+	r500, p500 := e500.postTranslate(t, `{"target_lang":"es","items":[{"id":"1","text":"hi"}]}`)
+	if code, _ := errorField(t, p500); r500.StatusCode != 500 || code != "internal_error" {
+		t.Fatalf("status=%d payload=%v", r500.StatusCode, p500)
 	}
 }

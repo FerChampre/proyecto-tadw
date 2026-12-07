@@ -5,8 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -74,9 +72,11 @@ func (apiServer *server) handleUsers(writer http.ResponseWriter, _ *http.Request
 	})
 }
 
-func (apiServer *server) handleGenres(writer http.ResponseWriter, _ *http.Request) {
-	writeJSON(writer, http.StatusOK, itemsEnvelope[string]{
-		Items: genres.All(),
+func (apiServer *server) handleGenres(writer http.ResponseWriter, request *http.Request) {
+	lang := resolveRequestLanguage(request)
+	writer.Header().Add("Vary", "Cookie")
+	writeJSON(writer, http.StatusOK, itemsEnvelope[genres.LocalizedGenre]{
+		Items: genres.AllLocalized(lang),
 	})
 }
 
@@ -98,20 +98,7 @@ func (apiServer *server) handleMovies(writer http.ResponseWriter, request *http.
 }
 
 func (apiServer *server) handleMovieDetail(writer http.ResponseWriter, request *http.Request) {
-	movieID := request.PathValue("movie_id")
-	if !isValidHexID(movieID) {
-		writeError(writer, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid movie_id format", map[string]string{
-			"field": "movie_id",
-		})
-		return
-	}
-
-	raw, err := apiServer.catalogClient.GetMovie(request.Context(), movieID)
-	if err != nil {
-		apiServer.handleUpstreamError(writer, "catalog-api", err)
-		return
-	}
-	writeRawJSON(writer, http.StatusOK, raw)
+	apiServer.serveMovieDetail(writer, request, request.PathValue("movie_id"))
 }
 
 func (apiServer *server) handleMovieReviewsDispatch(writer http.ResponseWriter, request *http.Request) {
@@ -126,65 +113,11 @@ func (apiServer *server) handleMovieReviewsDispatch(writer http.ResponseWriter, 
 }
 
 func (apiServer *server) handleMovieReviews(writer http.ResponseWriter, request *http.Request) {
-	movieID := request.PathValue("movie_id")
-	if !isValidHexID(movieID) {
-		writeError(writer, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid movie_id format", map[string]string{
-			"field": "movie_id",
-		})
-		return
-	}
-
-	page, pageSize, validationErr := parsePagination(request.URL.Query())
-	if validationErr != nil {
-		writeError(writer, http.StatusBadRequest, ErrCodeInvalidRequest, validationErr.message, map[string]string{
-			"field": validationErr.field,
-		})
-		return
-	}
-
-	query := url.Values{}
-	query.Set("page", strconv.Itoa(page))
-	query.Set("page_size", strconv.Itoa(pageSize))
-
-	raw, err := apiServer.catalogClient.ListMovieReviews(request.Context(), movieID, query)
-	if err != nil {
-		apiServer.handleUpstreamError(writer, "catalog-api", err)
-		return
-	}
-	writeRawJSON(writer, http.StatusOK, raw)
+	apiServer.serveMovieReviews(writer, request, request.PathValue("movie_id"))
 }
 
 func (apiServer *server) handleUserReviews(writer http.ResponseWriter, request *http.Request) {
-	userID := request.PathValue("user_id")
-	if !users.IsValidFormat(userID) {
-		writeError(writer, http.StatusBadRequest, ErrCodeInvalidRequest, "invalid user_id format", map[string]string{
-			"field": "user_id",
-		})
-		return
-	}
-	if !apiServer.users.Exists(userID) {
-		writeError(writer, http.StatusNotFound, ErrCodeNotFound, "user not found", nil)
-		return
-	}
-
-	page, pageSize, validationErr := parsePagination(request.URL.Query())
-	if validationErr != nil {
-		writeError(writer, http.StatusBadRequest, ErrCodeInvalidRequest, validationErr.message, map[string]string{
-			"field": validationErr.field,
-		})
-		return
-	}
-
-	query := url.Values{}
-	query.Set("page", strconv.Itoa(page))
-	query.Set("page_size", strconv.Itoa(pageSize))
-
-	raw, err := apiServer.catalogClient.ListUserReviews(request.Context(), userID, query)
-	if err != nil {
-		apiServer.handleUpstreamError(writer, "catalog-api", err)
-		return
-	}
-	writeRawJSON(writer, http.StatusOK, raw)
+	apiServer.serveUserReviews(writer, request, request.PathValue("user_id"))
 }
 
 func (apiServer *server) handleCreateMovieReview(writer http.ResponseWriter, request *http.Request) {

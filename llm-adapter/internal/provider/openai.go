@@ -31,7 +31,16 @@ const MaxJustificationChars = 80
 const (
 	maxTokensPerItem = 80
 	maxTokensBase    = 40
+
+	minTranslateTokens = 256
+	maxTranslateTokens = 1200
 )
+
+var translateSchema = json.RawMessage(`{"type":"object","properties":{"translation":{"type":"string","minLength":1}},"required":["translation"],"additionalProperties":false}`)
+
+var targetLanguageNames = map[string]string{
+	"es": "Spanish",
+}
 
 // maxResponseBytes acota cuánto se lee de una respuesta del modelo.
 const maxResponseBytes = 4 << 20
@@ -90,38 +99,59 @@ type chatResponse struct {
 
 // Infer hace una llamada al modelo con todas las reseñas del grupo.
 func (o *OpenAI) Infer(ctx context.Context, items []Item) ([]Output, error) {
-	payload, err := json.Marshal(o.request(items))
+	content, err := o.doChatCompletion(ctx, o.request(items))
 	if err != nil {
-		return nil, fmt.Errorf("%w: no se pudo armar el pedido: %v", ErrConfig, err)
+		return nil, err
+	}
+	return parseResults(content, len(items))
+}
+
+// Translate traduce un texto individual al idioma destino preservando títulos y nombres propios.
+func (o *OpenAI) Translate(ctx context.Context, targetLang string, item TranslationItem) (string, error) {
+	langName, ok := targetLanguageNames[targetLang]
+	if !ok {
+		return "", fmt.Errorf("%w: idioma destino no soportado %q", ErrConfig, targetLang)
+	}
+	content, err := o.doChatCompletion(ctx, o.translateRequest(langName, item))
+	if err != nil {
+		return "", err
+	}
+	return parseTranslationResult(content)
+}
+
+func (o *OpenAI) doChatCompletion(ctx context.Context, chatReq chatRequest) (string, error) {
+	payload, err := json.Marshal(chatReq)
+	if err != nil {
+		return "", fmt.Errorf("%w: no se pudo armar el pedido: %v", ErrConfig, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		return "", fmt.Errorf("%w: %v", ErrConfig, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := o.client.Do(req)
 	if err != nil {
-		return nil, transportError(ctx, err)
+		return "", transportError(ctx, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return nil, transportError(ctx, err)
+		return "", transportError(ctx, err)
 	}
 
 	switch {
 	case resp.StatusCode >= 500:
-		return nil, fmt.Errorf("%w: status %d: %s", ErrUnavailable, resp.StatusCode, excerpt(body))
+		return "", fmt.Errorf("%w: status %d: %s", ErrUnavailable, resp.StatusCode, excerpt(body))
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("%w: status %d: %s", ErrConfig, resp.StatusCode, excerpt(body))
+		return "", fmt.Errorf("%w: status %d: %s", ErrConfig, resp.StatusCode, excerpt(body))
 	}
 
 	var chat chatResponse
 	if err := json.Unmarshal(body, &chat); err != nil || len(chat.Choices) == 0 {
-		return nil, fmt.Errorf("%w: la respuesta no tiene la forma de chat/completions", ErrUnreadable)
+		return "", fmt.Errorf("%w: la respuesta no tiene la forma de chat/completions", ErrUnreadable)
 	}
-	return parseResults(chat.Choices[0].Message.Content, len(items))
+	return chat.Choices[0].Message.Content, nil
 }
 
 func (o *OpenAI) request(items []Item) chatRequest {
@@ -143,6 +173,76 @@ func (o *OpenAI) request(items []Item) chatRequest {
 			JSONSchema: jsonSchema{Name: "ratings", Strict: true, Schema: Schema(len(items))},
 		},
 	}
+}
+
+func (o *OpenAI) translateRequest(langName string, item TranslationItem) chatRequest {
+	system := "You translate movie synopses and viewer reviews into " + langName + ". " +
+		"Translate accurately preserving tone and meaning. " +
+		"Preserve proper nouns, character names, person names, and original movie titles without translating them."
+	if presentTerms := filterPresentTerms(item.Text, item.PreserveTerms); len(presentTerms) > 0 {
+		system += " Keep these exact terms verbatim without translating: " + strings.Join(presentTerms, ", ") + "."
+	}
+	system += ` Respond ONLY with a JSON object of the form {"translation": "<translated text>"}. ` +
+		`Put ONLY the translated text in "translation", with no preamble, no explanations, no notes, and no extra text.`
+
+	maxTokens := len([]rune(item.Text))/2 + 256
+	if maxTokens < minTranslateTokens {
+		maxTokens = minTranslateTokens
+	} else if maxTokens > maxTranslateTokens {
+		maxTokens = maxTranslateTokens
+	}
+
+	return chatRequest{
+		Model: o.model,
+		Messages: []chatMessage{
+			{Role: "system", Content: system},
+			{Role: "user", Content: strings.TrimSpace(item.Text)},
+		},
+		Temperature: 0,
+		MaxTokens:   maxTokens,
+		ResponseFormat: responseFormat{
+			Type:       "json_schema",
+			JSONSchema: jsonSchema{Name: "translation", Strict: true, Schema: translateSchema},
+		},
+	}
+}
+
+func filterPresentTerms(text string, terms []string) []string {
+	if len(terms) == 0 {
+		return nil
+	}
+	lowerText := strings.ToLower(text)
+	seen := make(map[string]struct{}, len(terms))
+	out := make([]string, 0, len(terms))
+	for _, raw := range terms {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			continue
+		}
+		lowerTerm := strings.ToLower(clean)
+		if _, dup := seen[lowerTerm]; dup {
+			continue
+		}
+		if strings.Contains(lowerText, lowerTerm) {
+			seen[lowerTerm] = struct{}{}
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func parseTranslationResult(content string) (string, error) {
+	var parsed struct {
+		Translation string `json:"translation"`
+	}
+	if err := json.Unmarshal([]byte(stripFences(content)), &parsed); err != nil {
+		return "", fmt.Errorf("%w: la respuesta de traducción no es JSON válido", ErrUnreadable)
+	}
+	text := strings.TrimSpace(parsed.Translation)
+	if text == "" {
+		return "", fmt.Errorf("%w: la traducción devuelta está vacía", ErrUnreadable)
+	}
+	return text, nil
 }
 
 // Schema es el esquema de la respuesta para un grupo de k reseñas: un objeto con una

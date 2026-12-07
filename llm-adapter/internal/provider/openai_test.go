@@ -285,3 +285,119 @@ func TestEntradaQueNoEsObjetoQuedaSinSalida(t *testing.T) {
 		t.Fatalf("got %+v, %v", outputs, err)
 	}
 }
+
+func TestTranslateValidoYPreserveTerms(t *testing.T) {
+	fake := &fakeOllama{reply: func(chatRequest) (int, string) {
+		return 200, chatBody(`{"translation": "  Inception trata sobre sueños.  "}`)
+	}}
+	got, err := newProvider(fake.start(t)).Translate(context.Background(), "es", TranslationItem{
+		ID:            "m1",
+		Text:          "  Inception is about dreams. ",
+		PreserveTerms: []string{"Inception", "INCEPTION", "Christopher Nolan"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "Inception trata sobre sueños." {
+		t.Fatalf("got %q", got)
+	}
+	req := fake.last
+	if req.Model != "modelo-de-test" || req.Temperature != 0 {
+		t.Fatalf("req %+v", req)
+	}
+	if !strings.Contains(req.Messages[0].Content, "Spanish") ||
+		!strings.Contains(req.Messages[0].Content, "Keep these exact terms verbatim without translating: Inception.") ||
+		strings.Contains(req.Messages[0].Content, "Christopher Nolan") ||
+		!strings.Contains(req.Messages[0].Content, `{"translation": "<translated text>"}`) ||
+		!strings.Contains(req.Messages[0].Content, "no extra text") {
+		t.Fatalf("system prompt inesperado: %q", req.Messages[0].Content)
+	}
+	if req.Messages[1].Content != "Inception is about dreams." {
+		t.Fatalf("user prompt inesperado: %q", req.Messages[1].Content)
+	}
+	if req.ResponseFormat.Type != "json_schema" || !req.ResponseFormat.JSONSchema.Strict ||
+		!strings.Contains(string(req.ResponseFormat.JSONSchema.Schema), `"translation"`) {
+		t.Fatalf("response_format %+v", req.ResponseFormat)
+	}
+}
+
+func TestTranslateOmitePreserveTermsAusentes(t *testing.T) {
+	fake := &fakeOllama{reply: func(chatRequest) (int, string) {
+		return 200, chatBody(`{"translation": "Tres hombres martillan sobre un yunque."}`)
+	}}
+	_, err := newProvider(fake.start(t)).Translate(context.Background(), "es", TranslationItem{
+		ID:            "m2",
+		Text:          "Three men hammer on an anvil and pass a bottle of beer around.",
+		PreserveTerms: []string{"Blacksmith Scene", "   "},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys := fake.last.Messages[0].Content
+	if strings.Contains(sys, "Blacksmith Scene") || strings.Contains(sys, "Keep these exact terms") {
+		t.Fatalf("el system prompt incluyó términos ausentes: %q", sys)
+	}
+}
+
+func TestTranslateErrores(t *testing.T) {
+	t.Run("json invalido -> ErrUnreadable", func(t *testing.T) {
+		fake := &fakeOllama{reply: func(chatRequest) (int, string) {
+			return 200, chatBody(`no es json`)
+		}}
+		_, err := newProvider(fake.start(t)).Translate(context.Background(), "es", TranslationItem{ID: "1", Text: "Hi"})
+		if !errors.Is(err, ErrUnreadable) {
+			t.Fatalf("err = %v, want ErrUnreadable", err)
+		}
+	})
+	t.Run("traduccion vacia -> ErrUnreadable", func(t *testing.T) {
+		fake := &fakeOllama{reply: func(chatRequest) (int, string) {
+			return 200, chatBody(`{"translation": "   "}`)
+		}}
+		_, err := newProvider(fake.start(t)).Translate(context.Background(), "es", TranslationItem{ID: "1", Text: "Hi"})
+		if !errors.Is(err, ErrUnreadable) {
+			t.Fatalf("err = %v, want ErrUnreadable", err)
+		}
+	})
+	t.Run("503 -> ErrUnavailable", func(t *testing.T) {
+		fake := &fakeOllama{reply: func(chatRequest) (int, string) {
+			return 503, `{"error": "busy"}`
+		}}
+		_, err := newProvider(fake.start(t)).Translate(context.Background(), "es", TranslationItem{ID: "1", Text: "Hi"})
+		if !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("err = %v, want ErrUnavailable", err)
+		}
+	})
+	t.Run("404 -> ErrConfig", func(t *testing.T) {
+		fake := &fakeOllama{reply: func(chatRequest) (int, string) {
+			return 404, `{"error": "model not found"}`
+		}}
+		_, err := newProvider(fake.start(t)).Translate(context.Background(), "es", TranslationItem{ID: "1", Text: "Hi"})
+		if !errors.Is(err, ErrConfig) {
+			t.Fatalf("err = %v, want ErrConfig", err)
+		}
+	})
+	t.Run("idioma no soportado -> ErrConfig", func(t *testing.T) {
+		fake := &fakeOllama{reply: func(chatRequest) (int, string) {
+			t.Fatal("no debería invocar al modelo para idioma no soportado")
+			return 500, ""
+		}}
+		for _, lang := range []string{"en", "pt", "de"} {
+			_, err := newProvider(fake.start(t)).Translate(context.Background(), lang, TranslationItem{ID: "1", Text: "Hi"})
+			if !errors.Is(err, ErrConfig) {
+				t.Fatalf("lang=%s err = %v, want ErrConfig", lang, err)
+			}
+		}
+	})
+}
+
+func TestFakeTranslate(t *testing.T) {
+	got, err := (Fake{}).Translate(context.Background(), "es", TranslationItem{ID: "1", Text: "  Great film  "})
+	if err != nil || got != "[es] Great film" {
+		t.Fatalf("got=%q err=%v", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (Fake{}).Translate(ctx, "es", TranslationItem{ID: "1", Text: "Hi"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v", err)
+	}
+}

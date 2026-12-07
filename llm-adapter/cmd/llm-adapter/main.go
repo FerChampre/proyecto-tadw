@@ -14,11 +14,13 @@ import (
 	"syscall"
 	"time"
 
+	"dcic-flix26/llm-adapter/internal/concurrency"
 	"dcic-flix26/llm-adapter/internal/config"
 	"dcic-flix26/llm-adapter/internal/httpapi"
 	"dcic-flix26/llm-adapter/internal/inference"
 	"dcic-flix26/llm-adapter/internal/logging"
 	"dcic-flix26/llm-adapter/internal/provider"
+	"dcic-flix26/llm-adapter/internal/translation"
 )
 
 func main() {
@@ -43,15 +45,24 @@ func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer,
 		return 1
 	}
 
-	var prov provider.Provider = provider.Fake{}
+	var inferProv provider.Provider = provider.Fake{}
+	var transProv provider.TranslationProvider = provider.Fake{}
 	if cfg.Provider == config.ProviderOpenAI {
-		prov = provider.NewOpenAI(cfg.BaseURL, cfg.Model, cfg.MaxConcurrency)
+		inferOpenAI := provider.NewOpenAI(cfg.BaseURL, cfg.Model, cfg.MaxConcurrency)
+		inferProv = inferOpenAI
+		if cfg.TranslationModel == cfg.Model {
+			transProv = inferOpenAI
+		} else {
+			transProv = provider.NewOpenAI(cfg.BaseURL, cfg.TranslationModel, cfg.MaxConcurrency)
+		}
 	}
-	service := inference.New(prov, cfg.ItemsPerCall, cfg.MaxConcurrency, cfg.Timeout, logger)
+	sem := concurrency.NewSemaphore(cfg.MaxConcurrency)
+	service := inference.NewWithSemaphore(inferProv, cfg.ItemsPerCall, sem, cfg.Timeout, logger)
+	transService := translation.New(transProv, sem, cfg.Timeout, logger)
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           httpapi.NewRouter(service, cfg.BatchSize, logger),
+		Handler:           httpapi.NewRouter(service, transService, cfg.BatchSize, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -62,8 +73,9 @@ func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer,
 	defer stop()
 
 	logger.Info("llm-adapter escuchando", "port", config.Port, "provider", cfg.Provider,
-		"model", cfg.Model, "batch_size", cfg.BatchSize, "items_per_call", cfg.ItemsPerCall,
-		"max_concurrency", cfg.MaxConcurrency, "timeout_s", int(cfg.Timeout.Seconds()))
+		"model", cfg.Model, "translation_model", cfg.TranslationModel, "batch_size", cfg.BatchSize,
+		"items_per_call", cfg.ItemsPerCall, "max_concurrency", cfg.MaxConcurrency,
+		"timeout_s", int(cfg.Timeout.Seconds()))
 	if cfg.Provider == config.ProviderOpenAI {
 		go warmUp(ctx, service, cfg.RetryMaxBackoff, logger)
 	}

@@ -69,7 +69,7 @@ func TestS1_ArrancaYLogueaLaConfiguracion(t *testing.T) {
 
 	var entry map[string]any
 	_ = json.Unmarshal([]byte(strings.SplitN(out.String(), "\n", 2)[0]), &entry)
-	for _, key := range []string{"provider", "model", "batch_size", "items_per_call", "max_concurrency"} {
+	for _, key := range []string{"provider", "model", "translation_model", "batch_size", "items_per_call", "max_concurrency"} {
 		if _, ok := entry[key]; !ok {
 			t.Fatalf("el log de arranque no tiene %s: %v", key, entry)
 		}

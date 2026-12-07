@@ -112,6 +112,22 @@ type fakePublisher struct {
 	err       error
 }
 
+type fakeTranslatorClient struct {
+	translateFn func(ctx context.Context, targetLang string, items []clients.TranslateItem) ([]clients.TranslateResult, error)
+}
+
+func (f *fakeTranslatorClient) Translate(ctx context.Context, targetLang string, items []clients.TranslateItem) ([]clients.TranslateResult, error) {
+	if f.translateFn != nil {
+		return f.translateFn(ctx, targetLang, items)
+	}
+	out := make([]clients.TranslateResult, len(items))
+	for i, it := range items {
+		txt := "[" + targetLang + "] " + it.Text
+		out[i] = clients.TranslateResult{ID: it.ID, Text: &txt}
+	}
+	return out, nil
+}
+
 func (f *fakePublisher) PublishReviewSubmitted(_ context.Context, event messaging.ReviewSubmittedEvent) error {
 	if f.err != nil {
 		return f.err
@@ -141,6 +157,19 @@ func newTestRouter(
 	publisher messaging.ReviewSubmittedPublisher,
 ) http.Handler {
 	t.Helper()
+	return newTestRouterWithTranslator(t, tracker, catalog, recommender, auditor, &fakeTranslatorClient{}, publisher)
+}
+
+func newTestRouterWithTranslator(
+	t *testing.T,
+	tracker *state.Tracker,
+	catalog clients.CatalogClient,
+	recommender clients.RecommenderClient,
+	auditor clients.AuditorClient,
+	translator clients.TranslatorClient,
+	publisher messaging.ReviewSubmittedPublisher,
+) http.Handler {
+	t.Helper()
 	if tracker == nil {
 		tracker = state.NewTracker()
 	}
@@ -153,6 +182,9 @@ func newTestRouter(
 	if auditor == nil {
 		auditor = &fakeAuditorClient{}
 	}
+	if translator == nil {
+		translator = &fakeTranslatorClient{}
+	}
 	if publisher == nil {
 		publisher = &fakePublisher{}
 	}
@@ -162,6 +194,7 @@ func newTestRouter(
 		CatalogClient:     catalog,
 		RecommenderClient: recommender,
 		AuditorClient:     auditor,
+		TranslatorClient:  translator,
 		ReviewPublisher:   publisher,
 		Logger:            slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	})
@@ -219,6 +252,12 @@ func TestStatusUsersAndGenres(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d", rec.Code)
 		}
+		if rec.Header().Get("Vary") != "" {
+			t.Fatalf("/api/status must not set Vary header, got %q", rec.Header().Get("Vary"))
+		}
+		if strings.Contains(rec.Body.String(), `"translate"`) {
+			t.Fatalf("/api/status must not expose features.translate: %s", rec.Body.String())
+		}
 		var body struct {
 			State    string         `json:"state"`
 			Features state.Features `json:"features"`
@@ -249,17 +288,55 @@ func TestStatusUsersAndGenres(t *testing.T) {
 		t.Fatalf("user_email leaked in /api/users: %s", rec.Body.String())
 	}
 
-	// /api/genres returns 25 genres.
+	// /api/genres returns 25 {value, label} objects with Vary: Cookie.
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/genres", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on /api/genres, got %d", rec.Code)
+	if rec.Code != http.StatusOK || rec.Header().Get("Vary") != "Cookie" {
+		t.Fatalf("expected 200 and Vary=Cookie on /api/genres, got code=%d vary=%q", rec.Code, rec.Header().Get("Vary"))
 	}
 	var genresResp struct {
-		Items []string `json:"items"`
+		Items []struct {
+			Value string `json:"value"`
+			Label string `json:"label"`
+		} `json:"items"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &genresResp); err != nil || len(genresResp.Items) != 25 {
 		t.Fatalf("expected 25 genres, got %+v (err=%v)", genresResp, err)
+	}
+	if genresResp.Items[0].Value != "Action" || genresResp.Items[0].Label != "Action" {
+		t.Fatalf("expected English fallback label, got %+v", genresResp.Items[0])
+	}
+
+	reqEsGenres := httptest.NewRequest(http.MethodGet, "/api/genres", nil)
+	reqEsGenres.AddCookie(&http.Cookie{Name: "lang", Value: "es"})
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, reqEsGenres)
+	if rec.Code != http.StatusOK || rec.Header().Get("Vary") != "Cookie" {
+		t.Fatalf("expected 200 and Vary=Cookie on /api/genres (lang=es), got %d vary=%q", rec.Code, rec.Header().Get("Vary"))
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &genresResp); err != nil || len(genresResp.Items) != 25 {
+		t.Fatalf("expected 25 es genres, got %+v err=%v", genresResp, err)
+	}
+	var sciFiLabel string
+	for _, item := range genresResp.Items {
+		if item.Value == "Sci-Fi" {
+			sciFiLabel = item.Label
+		}
+	}
+	if genresResp.Items[0].Value != "Action" || genresResp.Items[0].Label != "Acción" || sciFiLabel != "Ciencia ficción" {
+		t.Fatalf("unexpected Spanish genre labels: first=%+v sciFi=%q", genresResp.Items[0], sciFiLabel)
+	}
+
+	reqUnknownGenres := httptest.NewRequest(http.MethodGet, "/api/genres", nil)
+	reqUnknownGenres.AddCookie(&http.Cookie{Name: "lang", Value: "jp"})
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, reqUnknownGenres)
+	if rec.Code != http.StatusOK || rec.Header().Get("Vary") != "Cookie" {
+		t.Fatalf("expected 200 and Vary=Cookie on /api/genres (unknown), got %d vary=%q", rec.Code, rec.Header().Get("Vary"))
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &genresResp)
+	if genresResp.Items[0].Label != "Action" {
+		t.Fatalf("expected English fallback label on unknown cookie, got %+v", genresResp.Items[0])
 	}
 }
 
@@ -523,5 +600,229 @@ func TestAuditProxy(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/audit/records?page=0", nil))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_request"`) {
 		t.Fatalf("expected 400 forwarded from auditor, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func newRequestWithLangCookies(method, path string, langs ...string) *http.Request {
+	req := httptest.NewRequest(method, path, nil)
+	for _, lang := range langs {
+		req.AddCookie(&http.Cookie{Name: "lang", Value: lang})
+	}
+	return req
+}
+
+func TestCookieLanguageMovieAndReviewsTranslation(t *testing.T) {
+	const movieID = "573a13a4f29313caabd10527"
+	movieJSON := `{
+		"id": "` + movieID + `",
+		"title": "The Matrix",
+		"year": 1999,
+		"directors": ["Lana Wachowski", "Lilly Wachowski"],
+		"cast": ["Keanu Reeves", "Laurence Fishburne", "Keanu Reeves"],
+		"plot": "A hacker learns the truth.",
+		"fullplot": "Thomas Anderson discovers the Matrix.",
+		"imdb": {"rating": 8.7, "votes": 1000}
+	}`
+	reviewsJSON := `{
+		"items": [
+			{"id": "r1", "movie_id": "` + movieID + `", "user_id": "usr_0001", "user_name": "Alice", "rating": 5, "rating_source": "user", "comment": "Amazing movie!", "date": "2026-01-01T00:00:00Z"},
+			{"id": "r2", "movie_id": "` + movieID + `", "user_id": "usr_0042", "user_name": "Bob", "rating": 4, "rating_source": null, "comment": null, "date": "2026-01-02T00:00:00Z"}
+		],
+		"page": 1,
+		"page_size": 24,
+		"total": 2
+	}`
+
+	var translatorCalls int
+	var lastItems []clients.TranslateItem
+	translator := &fakeTranslatorClient{
+		translateFn: func(_ context.Context, targetLang string, items []clients.TranslateItem) ([]clients.TranslateResult, error) {
+			translatorCalls++
+			lastItems = append([]clients.TranslateItem(nil), items...)
+			out := make([]clients.TranslateResult, len(items))
+			for i, it := range items {
+				txt := "[" + targetLang + "] " + it.Text
+				out[i] = clients.TranslateResult{ID: it.ID, Text: &txt}
+			}
+			return out, nil
+		},
+	}
+
+	catalog := &fakeCatalogClient{
+		getMovieFn: func(context.Context, string) (json.RawMessage, error) {
+			return json.RawMessage(movieJSON), nil
+		},
+		listMovieReviewsFn: func(context.Context, string, url.Values) (json.RawMessage, error) {
+			return json.RawMessage(reviewsJSON), nil
+		},
+		listUserReviewsFn: func(context.Context, string, url.Values) (json.RawMessage, error) {
+			return json.RawMessage(reviewsJSON), nil
+		},
+	}
+
+	tracker := state.NewTracker()
+	router := newTestRouterWithTranslator(t, tracker, catalog, nil, nil, translator, nil)
+
+	// 1. Old /api/languages and prefixed /api/es/... routes no longer exist -> 404 not_found.
+	for _, removedPath := range []string{"/api/languages", "/api/es/movies/" + movieID, "/api/es/movies/" + movieID + "/reviews", "/api/es/users/usr_0001/reviews"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, removedPath, nil))
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"not_found"`) {
+			t.Fatalf("expected 404 not_found on %s, got %d %s", removedPath, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Cold start (initializing/curation_started) with Cookie lang=es -> Content-Language: en, Vary: Cookie, 0 translator calls.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/movies/"+movieID, "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "en" || rec.Header().Get("Vary") != "Cookie" || translatorCalls != 0 {
+		t.Fatalf("cold start expected Content-Language=en & Vary=Cookie without translator call: code=%d lang=%q vary=%q calls=%d", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), translatorCalls)
+	}
+	if !strings.Contains(rec.Body.String(), "A hacker learns the truth.") {
+		t.Fatalf("expected original english plot, got %s", rec.Body.String())
+	}
+
+	// Enable translation via curation_finished.
+	tracker.Apply("m1", state.CurationFinished)
+
+	// 3. Without cookie or with non-"es" cookies -> silent 200 fallback Content-Language: en, Vary: Cookie, 0 translator calls.
+	for _, tc := range []struct {
+		name    string
+		cookies []string
+	}{
+		{"no cookie", nil},
+		{"lang=en", []string{"en"}},
+		{"lang=pt", []string{"pt"}},
+		{"lang=de", []string{"de"}},
+		{"lang=ES", []string{"ES"}},
+		{"lang empty", []string{""}},
+		{"first cookie en wins over es", []string{"en", "es"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/movies/"+movieID, tc.cookies...))
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "en" || rec.Header().Get("Vary") != "Cookie" || translatorCalls != 0 {
+				t.Fatalf("%s expected 200 Content-Language=en Vary=Cookie calls=0, got code=%d lang=%q vary=%q calls=%d", tc.name, rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), translatorCalls)
+			}
+		})
+	}
+
+	// 4. First cookie lang=es (even if followed by lang=en) translates plot + fullplot, preserves title & preserve_terms.
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/movies/"+movieID, "es", "en"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "es" || rec.Header().Get("Vary") != "Cookie" || translatorCalls != 1 {
+		t.Fatalf("expected Content-Language=es, Vary=Cookie and 1 translator call, got %d %q %q calls=%d", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), translatorCalls)
+	}
+	var movieOut map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &movieOut)
+	if movieOut["title"] != "The Matrix" || movieOut["plot"] != "[es] A hacker learns the truth." || movieOut["fullplot"] != "[es] Thomas Anderson discovers the Matrix." {
+		t.Fatalf("unexpected translated movieOut: %+v", movieOut)
+	}
+	if len(lastItems) != 2 || len(lastItems[0].PreserveTerms) != 5 { // title + 2 directors + 2 unique cast
+		t.Fatalf("unexpected preserve_terms: %+v", lastItems)
+	}
+
+	// 5. Movie reviews & user reviews with Cookie lang=es translate non-null comments, preserve nulls, and never leak user_email.
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/movies/"+movieID+"/reviews", "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "es" || rec.Header().Get("Vary") != "Cookie" || translatorCalls != 2 {
+		t.Fatalf("movie reviews code=%d lang=%q vary=%q calls=%d", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), translatorCalls)
+	}
+	if !strings.Contains(rec.Body.String(), "[es] Amazing movie!") || !strings.Contains(rec.Body.String(), `"comment":null`) || strings.Contains(rec.Body.String(), "user_email") {
+		t.Fatalf("unexpected translated reviews body: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/users/usr_0001/reviews", "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "es" || rec.Header().Get("Vary") != "Cookie" || translatorCalls != 3 {
+		t.Fatalf("user reviews code=%d lang=%q vary=%q calls=%d", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), translatorCalls)
+	}
+	if !strings.Contains(rec.Body.String(), "[es] Amazing movie!") {
+		t.Fatalf("unexpected translated user reviews body: %s", rec.Body.String())
+	}
+
+	// 6. Cookie-independent routes accept Cookie: lang=es without setting Vary: Cookie.
+	for _, req := range []*http.Request{
+		newRequestWithLangCookies(http.MethodGet, "/api/movies", "es"),
+		newRequestWithLangCookies(http.MethodGet, "/api/users", "es"),
+		newRequestWithLangCookies(http.MethodGet, "/api/status", "es"),
+		func() *http.Request {
+			r := httptest.NewRequest(http.MethodPost, "/api/movies/"+movieID+"/reviews", strings.NewReader(`{"user_id":"usr_0001","rating":5,"comment":"Buena"}`))
+			r.AddCookie(&http.Cookie{Name: "lang", Value: "es"})
+			return r
+		}(),
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code >= 400 || rec.Header().Get("Vary") != "" {
+			t.Fatalf("%s %s with cookie expected <400 without Vary header, got %d vary=%q body=%s", req.Method, req.URL.Path, rec.Code, rec.Header().Get("Vary"), rec.Body.String())
+		}
+	}
+}
+
+func TestTranslationEmptyBypassAndStrictFallbackToEnglish(t *testing.T) {
+	const movieID = "573a13a4f29313caabd10527"
+	tracker := state.NewTracker()
+	tracker.Apply("m1", state.CurationFinished)
+
+	var calls int
+	translator := &fakeTranslatorClient{
+		translateFn: func(_ context.Context, _ string, items []clients.TranslateItem) ([]clients.TranslateResult, error) {
+			calls++
+			// Simulate partial failure: first succeeds, second has invalid_output.
+			okTxt := "Reseña traducida"
+			errTxt := "invalid_output"
+			return []clients.TranslateResult{
+				{ID: items[0].ID, Text: &okTxt},
+				{ID: items[1].ID, Text: nil, Error: &errTxt},
+			}, nil
+		},
+	}
+
+	catalog := &fakeCatalogClient{
+		getMovieFn: func(context.Context, string) (json.RawMessage, error) {
+			return json.RawMessage(`{"id":"` + movieID + `","title":"Silent","plot":null,"fullplot":null}`), nil
+		},
+		listMovieReviewsFn: func(context.Context, string, url.Values) (json.RawMessage, error) {
+			return json.RawMessage(`{
+				"items":[
+					{"id":"r1","comment":"First comment"},
+					{"id":"r2","comment":"Second comment"}
+				],
+				"page":1,"page_size":24,"total":2
+			}`), nil
+		},
+	}
+
+	router := newTestRouterWithTranslator(t, tracker, catalog, nil, nil, translator, nil)
+
+	// 1. Movie without translatable text skips translator and returns Content-Language: es + Vary: Cookie.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/movies/"+movieID, "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "es" || rec.Header().Get("Vary") != "Cookie" || calls != 0 {
+		t.Fatalf("expected skip with Content-Language=es & Vary=Cookie, got code=%d lang=%q vary=%q calls=%d", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), calls)
+	}
+
+	// 2. Partial failure must NOT mix languages: returns original english + Content-Language: en + Vary: Cookie.
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/movies/"+movieID+"/reviews", "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "en" || rec.Header().Get("Vary") != "Cookie" || calls != 1 {
+		t.Fatalf("partial failure expected 200 Content-Language=en Vary=Cookie: code=%d lang=%q vary=%q calls=%d", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), calls)
+	}
+	if strings.Contains(rec.Body.String(), "Reseña traducida") || !strings.Contains(rec.Body.String(), "First comment") {
+		t.Fatalf("partial translation leaked into response: %s", rec.Body.String())
+	}
+
+	// 3. Translator network/503 error also returns 200 Content-Language: en + Vary: Cookie cleanly.
+	errTranslator := &fakeTranslatorClient{
+		translateFn: func(context.Context, string, []clients.TranslateItem) ([]clients.TranslateResult, error) {
+			return nil, clients.ErrDependencyUnavailable
+		},
+	}
+	routerErr := newTestRouterWithTranslator(t, tracker, catalog, nil, nil, errTranslator, nil)
+	rec = httptest.NewRecorder()
+	routerErr.ServeHTTP(rec, newRequestWithLangCookies(http.MethodGet, "/api/movies/"+movieID+"/reviews", "es"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Language") != "en" || rec.Header().Get("Vary") != "Cookie" || !strings.Contains(rec.Body.String(), "Second comment") {
+		t.Fatalf("translator error expected 200 Content-Language=en Vary=Cookie: code=%d lang=%q vary=%q body=%s", rec.Code, rec.Header().Get("Content-Language"), rec.Header().Get("Vary"), rec.Body.String())
 	}
 }
