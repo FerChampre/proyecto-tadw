@@ -20,10 +20,12 @@ Los nombres técnicos (servicio de Compose, hostname y carpeta del repositorio) 
 | Componente | Nombre anterior | Tipo | Responsabilidad Funcional Principal | Prioridad |
 | :--- | :--- | :--- | :--- | :--- |
 | **`frontend`** | `frontend` | Aplicación Web | Interfaz de exploración del catálogo, selector de perfil (`usr_0001`–`usr_2000`), lectura/emisión de reseñas, visualización de recomendaciones, manejo visual de *Cold Start*, ruta oculta `/audit` y capacidades LLM de interfaz. Es el único componente publicado en el host; redirige `/api/*` al `backend`. | Alta / Obligatorio (con funciones LLM deseables) |
-| **`backend`** | `ms_backend` | Microservicio Gateway / BFF | Punto único de entrada para el `frontend`; media consultas hacia `catalog-api`, `recommender` y `auditor`; sirve la lista de usuarios; valida y publica votos/reseñas en `RabbitMQ`; sigue el estado del sistema y habilita funcionalidades según ese estado. | Alta / Obligatorio |
+| **`backend`** | `ms_backend` | Microservicio Gateway / BFF | Punto único de entrada para el `frontend`; media consultas hacia `catalog-api`, `recommender`, `auditor`, `translator` y `chatbot`; sirve la lista de usuarios; valida y publica votos/reseñas en `RabbitMQ`; sigue el estado del sistema y habilita funcionalidades según ese estado. | Alta / Obligatorio |
 | **`catalog-api`** | `catalog_api` | Microservicio de Catálogo e Ingesta | Expone consultas sobre películas y reseñas desde `MongoDB`, provee la exportación de datos curados al `recommender` y consume de forma asincrónica `review.submitted` desde `RabbitMQ` para persistir las reseñas nuevas. | Alta / Obligatorio |
 | **`sanitizer`** | `ms_Sanitizador` | Agente Worker de Curación | Detecta el estado crudo del dataset al arranque, ejecuta reglas determinísticas de limpieza en `MongoDB`, resuelve ambigüedades semánticas a través de `llm-adapter`, publica `curation.change_applied` por cada cambio y publica los estados `curation_started` y `curation_finished`. | Alta / Obligatorio |
-| **`llm-adapter`** | `IA_sanitizador` | Servicio / Adaptador LLM | Único componente que conoce el LLM (un modelo local servido por Ollama dentro del compose). Expone tareas como la inferencia de rating 1–5 a partir del texto de una reseña. | Alta / Obligatorio |
+| **`llm-adapter`** | `IA_sanitizador` | Servicio / Adaptador LLM | Único componente que conoce el LLM (un modelo local servido por Ollama dentro del compose, más Gemini opcional). Expone la inferencia de rating 1–5 (`POST /v1/rating-inference`) para el `sanitizer`, la traducción solicitada por `translator` (`POST /v1/translate`) y las consultas conversacionales solicitadas por `chatbot` (`POST /v1/chat`). | Alta / Obligatorio |
+| **`translator`** | — | Microservicio de Traducción Dinámica | Implementa la traducción dinámica multilingüe (`RF-LLM-01`) sobre sinopsis y reseñas entre `{en, es}` con caché persistente SQLite WAL (`translator_cache`), deduplicación intra-lote y `singleflight`, delegando las traducciones nuevas en `llm-adapter`. | Deseable / Valor Agregado |
+| **`chatbot`** | — | Asistente Cinéfilo Conversacional (RAG) | Resuelve consultas conversacionales en lenguaje natural (`RF-LLM-02`) recuperando contexto real desde `catalog-api` y `recommender` y generando respuestas fundamentadas a través de `llm-adapter` (`POST /v1/chat`). | Deseable / Valor Agregado |
 | **`auditor`** | `ms_auditor` | Microservicio de Auditoría | Consume `curation.change_applied` desde `RabbitMQ`, persiste la trazabilidad en `audit_records` (`MongoDB`) y expone métricas macro y detalle antes/después para `/audit`. | Alta / Obligatorio |
 | **`recommender`** | `ms_Recomendador` | Motor de Recomendaciones | Al ver el estado `curation_finished`, obtiene los datos curados desde `catalog-api`, entrena, persiste su modelo y publica el estado `indexed`; en *Warm Start* carga el modelo persistido. Resuelve recomendaciones en `< 100 ms`. | Alta / Obligatorio |
 | **`mongo`** | `MongoDB` | Base de Datos Documental | Imagen oficial Docker Hub. Aloja la BD `peliculas-proyectos` con `movies` (~20.000), `reviews` (~61.000), `audit_records` y `curation` (marca de curación terminada). | Alta / Obligatorio |
@@ -176,12 +178,12 @@ Endpoints en [contratos/05-apis.md](contratos/05-apis.md) §3.
 
 *(Categoría: Valor Agregado / Ideal según Sección 8 y Rúbrica de Evaluación del Enunciado)*
 
-Si se implementan, se agregan como nuevos endpoints de `llm-adapter`, consumidos a través de `backend`.
+Funciones de valor agregado implementadas mediante servicios dedicados (`translator` y `chatbot`) y endpoints en `llm-adapter`, consumidos a través de `backend`.
 
 | ID | Requerimiento | Prioridad | Microservicios / Actores |
 | :--- | :--- | :--- | :--- |
-| **RF-LLM-01** | **Traducción dinámica multilingüe de contenidos:** El sistema debe integrar un LLM que permita traducir dinámicamente al español (u otro idioma seleccionable desde la interfaz) los textos recuperados en inglés de la base de datos —específicamente descripciones, sinopsis (`plot` / `fullplot`) y reseñas de la comunidad—, preservando preferentemente los títulos originales de las películas y nombres propios. | Deseable / Valor Agregado | Usuario, `frontend`, `backend`, `llm-adapter` |
-| **RF-LLM-02** | **Asistente cinéfilo conversacional (chat interactivo):** El `frontend` debe incorporar una interfaz de chat donde el usuario pueda realizar consultas en lenguaje natural (ej. *"Recomiéndame una película de ciencia ficción de los años 90 con un giro inesperado"*, *"¿Qué tienen en común Inception e Interstellar?"*) y recibir respuestas fundamentadas con conocimiento del catálogo real de DCIC-Flix26 y justificación de las sugerencias. | Deseable / Valor Agregado | Usuario, `frontend`, `backend`, `catalog-api` / `recommender`, `llm-adapter` |
+| **RF-LLM-01** | **Traducción dinámica multilingüe de contenidos:** El sistema debe integrar un LLM que permita traducir dinámicamente al español (u otro idioma seleccionable desde la interfaz) los textos recuperados en inglés de la base de datos —específicamente descripciones, sinopsis (`plot` / `fullplot`) y reseñas de la comunidad—, preservando preferentemente los títulos originales de las películas y nombres propios. | Deseable / Valor Agregado | Usuario, `frontend`, `backend`, `translator`, `llm-adapter` |
+| **RF-LLM-02** | **Asistente cinéfilo conversacional (chat interactivo):** El `frontend` debe incorporar una interfaz de chat donde el usuario pueda realizar consultas en lenguaje natural (ej. *"Recomiéndame una película de ciencia ficción de los años 90 con un giro inesperado"*, *"¿Qué tienen en común Inception e Interstellar?"*) y recibir respuestas fundamentadas con conocimiento del catálogo real de DCIC-Flix26 y justificación de las sugerencias. | Deseable / Valor Agregado | Usuario, `frontend`, `backend`, `chatbot`, `catalog-api`, `recommender`, `llm-adapter` |
 
 ---
 
@@ -194,7 +196,8 @@ Si se implementan, se agregan como nuevos endpoints de `llm-adapter`, consumidos
 | **`RF-AUD-01` .. `RF-AUD-04`** | `auditor`, `mongo`, `backend`, `frontend` (`/audit`) | `curation.change_applied` | **Agente de limpieza e integración LLM (25%)** *(auditoría `/audit`)* |
 | **`RF-REC-01` .. `RF-REC-05`** | `recommender`, `catalog-api`, `backend` | `system.state`, `review.stored` (opcional) | **Motor de recomendaciones (25%)** |
 | **`RF-FE-01` .. `RF-FE-08`** | `frontend`, `backend`, `catalog-api`, `recommender`, `auditor` | `system.state` (a través de `backend`) | **Frontend, UX y funciones LLM (20%)** |
-| **`RF-LLM-01` .. `RF-LLM-02`** | `frontend`, `backend`, `llm-adapter`, `catalog-api` | — | **Frontend, UX y funciones LLM (20%)** *(nivel excelente 9–10)* |
+| **`RF-LLM-01`** | `frontend`, `backend`, `translator`, `llm-adapter` | — | **Frontend, UX y funciones LLM (20%)** *(nivel excelente 9–10)* |
+| **`RF-LLM-02`** | `frontend`, `backend`, `chatbot`, `catalog-api`, `recommender`, `llm-adapter` | — | **Frontend, UX y funciones LLM (20%)** *(nivel excelente 9–10)* |
 | **`RF-BE-04`, `RF-CAT-04` .. `RF-CAT-05`** | `backend`, `rabbitmq`, `catalog-api`, `mongo` | `review.submitted` | **Mensajería asincrónica RabbitMQ (5%)** |
 
 ---
@@ -205,7 +208,7 @@ El [diagrama](https://drive.google.com/file/d/15rnB0FvwGGQBK9Aoipsnz2Hxuurrs3Va/
 
 - Nombres técnicos de la §1.1.
 - Mensajes de RabbitMQ con sus nombres de [contratos/04-mensajes.md](contratos/04-mensajes.md), y el stream `system.state` en lugar de los eventos sueltos.
-- Conexiones HTTP, incluida `backend` → `auditor` para `/audit` (`RF-FE-08`, `RF-BE-03`, `RF-AUD-03/04`), y el LLM detrás de `llm-adapter`.
+- Conexiones HTTP, incluida `backend` → `auditor` para `/audit` (`RF-FE-08`, `RF-BE-03`, `RF-AUD-03/04`), `backend` → `translator` → `llm-adapter` para traducción dinámica (`RF-LLM-01`), `backend` → `chatbot` → `catalog-api` / `recommender` / `llm-adapter` para el chat cinéfilo (`RF-LLM-02`), y el LLM detrás de `llm-adapter`.
 - Una leyenda con las redes Docker ([contratos/03-convenciones.md](contratos/03-convenciones.md) §8), que muestra que `frontend` no alcanza a `mongo` (`RF-CIC-05`).
 
-Pendiente: si se implementan las funciones LLM deseables (`RF-LLM-01`, `RF-LLM-02`), agregar la conexión `backend` → `llm-adapter`.
+Implementado en código para `RF-LLM-01` (`backend` → `translator` → `llm-adapter`) y `RF-LLM-02` (`backend` → `chatbot` → `catalog-api` / `recommender` / `llm-adapter`). Queda pendiente exportar e incluir esa actualización en el diagrama visual.

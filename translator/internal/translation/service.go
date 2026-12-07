@@ -2,6 +2,7 @@ package translation
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -83,6 +84,7 @@ type Service struct {
 
 	mu       sync.Mutex
 	inflight map[string]*inflightEntry
+	wg       sync.WaitGroup
 }
 
 // New construye el servicio de traducción. store puede ser nil si la caché arrancó degradada.
@@ -108,6 +110,11 @@ func (s *Service) WithLifecycleContext(ctx context.Context) *Service {
 		s.serviceCtx = ctx
 	}
 	return s
+}
+
+// Wait espera a que finalicen todos los lotes de traducción lanzados en segundo plano.
+func (s *Service) Wait() {
+	s.wg.Wait()
 }
 
 // Translate traduce los ítems al idioma destino devolviendo resultados en el orden original.
@@ -170,17 +177,18 @@ func (s *Service) Translate(ctx context.Context, targetLang string, items []Inpu
 
 	if len(misses) > 0 {
 		var toFetch []fetchItem
-		var toWait []waitItem
+		pending := make([]waitItem, 0, len(misses))
 
 		s.mu.Lock()
 		for _, key := range misses {
 			if existing, ok := s.inflight[key]; ok {
-				toWait = append(toWait, waitItem{key: key, entry: existing})
+				pending = append(pending, waitItem{key: key, entry: existing})
 				continue
 			}
 			entry := &inflightEntry{done: make(chan struct{})}
 			s.inflight[key] = entry
 			spec := specs[key]
+			pending = append(pending, waitItem{key: key, entry: entry})
 			toFetch = append(toFetch, fetchItem{
 				key:           key,
 				text:          spec.text,
@@ -191,19 +199,14 @@ func (s *Service) Translate(ctx context.Context, targetLang string, items []Inpu
 		s.mu.Unlock()
 
 		if len(toFetch) > 0 {
-			if err := s.fetchAndPersistBatches(targetLang, toFetch); err != nil {
-				return nil, stats, err
-			}
-			for _, f := range toFetch {
-				resolved[f.key] = resolvedKey{
-					text:   f.entry.text,
-					cached: false,
-					errMsg: f.entry.errMsg,
-				}
-			}
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				s.fetchAndPersistBatches(targetLang, toFetch)
+			}()
 		}
 
-		for _, w := range toWait {
+		for _, w := range pending {
 			select {
 			case <-w.entry.done:
 			case <-ctx.Done():
@@ -244,7 +247,7 @@ func (s *Service) Translate(ctx context.Context, targetLang string, items []Inpu
 	return out, stats, nil
 }
 
-func (s *Service) fetchAndPersistBatches(targetLang string, toFetch []fetchItem) error {
+func (s *Service) fetchAndPersistBatches(targetLang string, toFetch []fetchItem) {
 	resolvedCount := 0
 	defer func() {
 		// Garantiza limpieza ante un panic inesperado sin dejar goroutines bloqueadas.
@@ -254,6 +257,11 @@ func (s *Service) fetchAndPersistBatches(targetLang string, toFetch []fetchItem)
 	}()
 
 	for lo := 0; lo < len(toFetch); lo += s.llmBatchSize {
+		if err := s.serviceCtx.Err(); err != nil {
+			s.failInflight(toFetch[lo:], fmt.Errorf("%w: %w", client.ErrUnavailable, err))
+			resolvedCount = len(toFetch)
+			return
+		}
 		hi := min(lo+s.llmBatchSize, len(toFetch))
 		chunk := toFetch[lo:hi]
 
@@ -272,7 +280,7 @@ func (s *Service) fetchAndPersistBatches(targetLang string, toFetch []fetchItem)
 		if err != nil {
 			s.failInflight(toFetch[lo:], err)
 			resolvedCount = len(toFetch)
-			return err
+			return
 		}
 
 		resByID := make(map[string]client.TranslateResult, len(resList))
@@ -312,7 +320,6 @@ func (s *Service) fetchAndPersistBatches(targetLang string, toFetch []fetchItem)
 		s.mu.Unlock()
 		resolvedCount = hi
 	}
-	return nil
 }
 
 func (s *Service) failInflight(items []fetchItem, err error) {

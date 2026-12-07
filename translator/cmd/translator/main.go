@@ -104,12 +104,13 @@ func run(ctx context.Context, lookup func(string) (string, bool), out io.Writer,
 		}
 	}
 
+	cancelSvc()
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelShutdown()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		logger.Error("error al apagar el servidor HTTP", "err", err.Error())
 	}
-	cancelSvc()
+	svc.Wait()
 	logger.Info("translator detenido")
 	return exitCode
 }

@@ -26,7 +26,6 @@ func TestDefaults(t *testing.T) {
 		TranslationMaxItems: 100,
 		CacheDBPath:         "/data/cache/translations.db",
 		CacheMaxEntries:     50000,
-		RetryMaxBackoff:     30 * time.Second,
 	}
 	if cfg != want {
 		t.Fatalf("got %+v, want %+v", cfg, want)
@@ -42,7 +41,7 @@ func TestOverrides(t *testing.T) {
 		"TRANSLATION_MAX_ITEMS": "50",
 		"CACHE_DB_PATH":         "/tmp/cache.db",
 		"CACHE_MAX_ENTRIES":     "1000",
-		"RETRY_MAX_BACKOFF_S":   "15",
+		"RETRY_MAX_BACKOFF_S":   "0",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +49,7 @@ func TestOverrides(t *testing.T) {
 	if cfg.Port != 8090 || cfg.LLMAdapterURL != "http://localhost:9000" ||
 		cfg.LLMAdapterTimeout != 45*time.Second || cfg.LLMBatchSize != 10 ||
 		cfg.TranslationMaxItems != 50 || cfg.CacheDBPath != "/tmp/cache.db" ||
-		cfg.CacheMaxEntries != 1000 || cfg.RetryMaxBackoff != 15*time.Second {
+		cfg.CacheMaxEntries != 1000 {
 		t.Fatalf("got %+v", cfg)
 	}
 }
@@ -71,7 +70,6 @@ func TestInvalidConfigMentionsVariable(t *testing.T) {
 		{"zero max items", map[string]string{"TRANSLATION_MAX_ITEMS": "0"}, "TRANSLATION_MAX_ITEMS"},
 		{"empty db path", map[string]string{"CACHE_DB_PATH": ""}, "CACHE_DB_PATH"},
 		{"zero max entries", map[string]string{"CACHE_MAX_ENTRIES": "0"}, "CACHE_MAX_ENTRIES"},
-		{"zero backoff", map[string]string{"RETRY_MAX_BACKOFF_S": "0"}, "RETRY_MAX_BACKOFF_S"},
 	}
 
 	for _, tc := range cases {

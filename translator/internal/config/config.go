@@ -17,7 +17,6 @@ const (
 	defaultTranslationMaxItems = 100
 	defaultCacheDBPath         = "/data/cache/translations.db"
 	defaultCacheMaxEntries     = 50000
-	defaultRetryMaxBackoffS    = 30
 )
 
 // Config contiene la configuración validada del microservicio translator.
@@ -29,7 +28,6 @@ type Config struct {
 	TranslationMaxItems int
 	CacheDBPath         string
 	CacheMaxEntries     int
-	RetryMaxBackoff     time.Duration
 }
 
 // Load lee la configuración desde las variables de entorno del proceso.
@@ -75,11 +73,6 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
-	backoffS, err := positiveInt(lookup, "RETRY_MAX_BACKOFF_S", defaultRetryMaxBackoffS)
-	if err != nil {
-		return Config{}, err
-	}
-
 	return Config{
 		Port:                port,
 		LLMAdapterURL:       strings.TrimRight(llmAdapterURL, "/"),
@@ -88,7 +81,6 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		TranslationMaxItems: maxItems,
 		CacheDBPath:         cacheDBPath,
 		CacheMaxEntries:     cacheMaxEntries,
-		RetryMaxBackoff:     time.Duration(backoffS) * time.Second,
 	}, nil
 }
 

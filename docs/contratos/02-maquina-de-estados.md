@@ -169,7 +169,7 @@ Campo `state` (`curation_started` | `curation_finished` | `indexed`; `initializi
 
 ## 10. Requisitos del compose
 
-- Volúmenes para Mongo, RabbitMQ y el modelo del recomendador.
+- Volúmenes para Mongo, RabbitMQ, el modelo del recomendador y la caché del traductor.
 - `hostname: rabbitmq` fijo.
 - El stream `system.state` declarado en el archivo de definiciones de RabbitMQ.
 - `depends_on` con `condition: service_healthy` hacia Mongo y RabbitMQ, y `restart: on-failure` en los servicios.
