@@ -21,7 +21,7 @@ La consume el frontend a través de su proxy. El backend es el único punto de e
 | `GET /status` | `{ "state": "curation_finished", "features": { "vote": true, "recommendations": false } }`. `state` es `initializing`, `curation_started`, `curation_finished` o `indexed` ([02-maquina-de-estados.md](02-maquina-de-estados.md) §2). | — |
 | `GET /users` | `{ "items": [User] }`: los 2.000 usuarios, desde la lista del backend (D9). | — |
 | `GET /users/{user_id}/reviews?page=&page_size=` | `Page<PublicReview>`: las reseñas del usuario, ordenadas por `date` descendente (las `null` al final). | 400, 404 |
-| `GET /genres` | `{ "items": ["Action", …] }`: el catálogo cerrado de 25 géneros. | — |
+| `GET /genres` | `{ "items": [{ "value": "Action", "label": "Acción" }, …] }`: el catálogo cerrado de 25 géneros, con la etiqueta en el idioma de la cookie `lang` (§1.1). `value` es el que se usa para filtrar. **Pendiente en el backend**: hoy devuelve `{ "items": ["Action", …] }`, y el frontend acepta las dos formas. | — |
 | `GET /movies?q=&genre=&page=&page_size=` | `Page<MovieSummary>` | 400 |
 | `GET /movies/{movie_id}` | `MovieDetail` | 400, 404 |
 | `GET /movies/{movie_id}/reviews?page=&page_size=` | `Page<PublicReview>` | 400, 404 |
@@ -36,6 +36,32 @@ La consume el frontend a través de su proxy. El backend es el único punto de e
 - **Habilitación según el estado** ([02-maquina-de-estados.md](02-maquina-de-estados.md) §7): votos desde `curation_finished` y recomendaciones en `indexed`. Antes de eso responde `503 not_ready` con `details.state`.
 - **`/status`**: el frontend lo consulta **cada 3 segundos** hasta que `state` es `indexed`, y después cada 30 segundos. `features` sale solo del estado: `recommendations: true` no garantiza que el recomendador ya haya cargado su modelo (ver el punto siguiente).
 - **Recomendaciones**: el backend pide los IDs al `recommender`, los completa con `catalog-api` (`GET /v1/movies?ids=…`) y devuelve la `strategy` que eligió el recomendador, para que el frontend pueda titular la sección (por ejemplo, "Populares" en vez de "Recomendadas para vos" con `popular_fallback`). Si el recomendador falla, ya sea porque no responde dentro del timeout o porque responde `503` (pasa mientras carga el modelo en un warm start, aunque el estado ya sea `indexed`), el backend responde `503 dependency_unavailable` con `Retry-After` y el frontend muestra la sección como "cargando". **No reenvía el `503 not_ready` del recomendador**: su `details.state` diría `indexed` y el frontend no podría distinguirlo de un bloqueo por estado.
+
+### 1.1 Idioma (cookie `lang`)
+
+Lo agregó el frontend el 2026-12-06 para la traducción de contenidos (RF-LLM-01). Detalle del lado del frontend: [frontend/cambios/01-idiomas-y-rediseno/spec.md](../../frontend/cambios/01-idiomas-y-rediseno/spec.md) §4 y §9.
+
+**Pendiente en el backend:** hoy ignora la cookie, responde todo en inglés y no manda `Content-Language`. El frontend ya funciona así y muestra "Se muestra en inglés…" donde corresponde.
+
+- **El idioma va en la cookie `lang`**, no en la query ni en el cuerpo.
+  - La escribe el frontend cuando el usuario elige el idioma, y el navegador la manda sola en todos los pedidos a `/api`, incluidos los `POST`.
+  - Sin la cookie, todo va en inglés, como está guardado.
+  - Con `lang=es`, los textos traducibles van en español, si se pueden traducir.
+  - Cualquier otro valor se trata como inglés, sin error: es una preferencia, no un parámetro del pedido.
+- **Qué se traduce:**
+  - `plot` y `fullplot` de `MovieDetail`;
+  - `comment` de `PublicReview`, en las reseñas de la película y en las del usuario;
+  - las etiquetas (`label`) de `GET /genres`. Son fijas: conviene tenerlas escritas, no generarlas con el LLM.
+- **Qué no se traduce:**
+  - identificadores;
+  - títulos y nombres propios: `title`, `cast`, `directors`, `writers`, `user_name`;
+  - valores de vocabulario cerrado: `genres` en las vistas de películas (siguen siendo valores, que el frontend muestra con la etiqueta de `GET /genres`), `type`, `rated`, `state`, `strategy`, `category`, `action`, `source`, `rating_source`;
+  - los datos de auditoría (`before`, `after`, `justification`), que son evidencia;
+  - `error.message`, que el frontend no muestra.
+- **`Content-Language`:** las respuestas con texto traducible (ficha y reseñas) lo llevan con el idioma en que se mandó el contenido. Vale `es` si todos esos textos están en español, y `en` si alguno se devolvió en el original. Conviene sumar `Vary: Cookie`.
+- **Una lectura nunca falla por la traducción.** Si el LLM no responde a tiempo, se devuelve el original con `Content-Language: en`. Durante el cold start, el `llm-adapter` está ocupado infiriendo notas.
+- **Las traducciones se guardan** por documento, campo e idioma. Traducir con el modelo local en cada pedido tarda segundos, y el proxy del frontend corta a los 30 s.
+- La traducción la hace el `llm-adapter`, con un endpoint nuevo (§5) que llama el backend.
 
 ---
 

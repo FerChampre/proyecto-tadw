@@ -44,6 +44,7 @@ Vale para todas las APIs y mensajes:
 | Exposición | **Solo el `frontend` se publica en el host**, con el mapeo `8080:8000` (`http://localhost:8080`). El frontend sirve la aplicación y redirige (*proxy*) `/api/*` al `backend` **sin reescribir la ruta**: `/api/movies` llega al backend como `/api/movies`. Así el navegador habla con un único origen, no hace falta CORS y el backend no queda expuesto. |
 | Versionado | Backend: rutas bajo `/api/...`, **sin versión**. Su único cliente es nuestro frontend, que se despliega junto con él, así que no hay clientes viejos que mantener. Servicios internos: `/v1/...`. |
 | Paginación | Parámetros `page` (desde 1) y `page_size` (por defecto 24, máximo 100). Respuesta: `{ "items": [...], "page": 1, "page_size": 24, "total": 1234 }`. |
+| Idioma | La API pública recibe el idioma en la cookie `lang` (`es`; sin cookie, inglés) y responde `Content-Language` en lo que trae texto traducible ([05-apis.md](05-apis.md) §1.1). Los servicios internos no la usan. |
 | Healthcheck | Todo servicio HTTP, incluido el `frontend`, expone `GET /health` (en el backend, fuera de `/api`), que responde `200 {"status": "ok"}` si el proceso está vivo. **No depende del estado del sistema** ni de otras dependencias. Lo usa el healthcheck de Compose, así que la imagen tiene que poder ejecutarlo (con `curl`, `wget` o el runtime del propio lenguaje). |
 
 ### 4.1 Errores
