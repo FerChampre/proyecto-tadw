@@ -24,7 +24,7 @@ const SCREENS: { name: string; route: string; paths: string[] }[] = [
     route: `/movies/${IDS.matrix}`,
     paths: ["/api/movies/:movieId", "/api/movies/:movieId/reviews", "/api/movies/:movieId/similar"],
   },
-  { name: "/users/:id", route: `/users/${IDS.userWithReviews}`, paths: ["/api/users/:userId/reviews", "/api/movies/:movieId"] },
+  { name: "/users/:id", route: `/users/${IDS.userWithReviews}`, paths: ["/api/users/:userId/reviews"] },
   { name: "/audit", route: "/audit", paths: ["/api/audit/summary", "/api/audit/records"] },
 ];
 
@@ -43,7 +43,7 @@ describe("B1 global: cada pantalla manda la cookie lang=es en español y ninguna
     it(`B1 ${screen.name} en español: todos los pedidos con la cookie lang=es`, async () => {
       await mount(screen.route, screen.paths, "es");
       const seen = mockBackend.requestsSeen();
-      expect(seen.length).toBeGreaterThan(3);
+      expect(seen.length).toBeGreaterThanOrEqual(3);
       for (const request of seen) {
         expect(request.langs, `${request.method} ${request.path}${request.url.search}`).toEqual(["es"]);
       }
@@ -52,7 +52,7 @@ describe("B1 global: cada pantalla manda la cookie lang=es en español y ninguna
     it(`B1 ${screen.name} en inglés: ningún pedido con lang`, async () => {
       await mount(screen.route, screen.paths, "en");
       const seen = mockBackend.requestsSeen();
-      expect(seen.length).toBeGreaterThan(3);
+      expect(seen.length).toBeGreaterThanOrEqual(3);
       for (const request of seen) {
         expect(request.langs, `${request.method} ${request.path}${request.url.search}`).toEqual([]);
         expect(request.url.search, `${request.method} ${request.path}`).not.toContain("lang");

@@ -14,6 +14,7 @@ import type {
   SimilarMovies,
   StatusResponse,
   User,
+  UserReview,
   WithContentLanguage,
 } from "./types";
 
@@ -89,8 +90,8 @@ export async function getUserReviews(
   userId: string,
   params: PageParams = {},
   options?: RequestOptions,
-): Promise<WithContentLanguage<Page<PublicReview>>> {
-  const { data, contentLanguage } = await apiFetchWithMeta<Page<PublicReview>>(
+): Promise<WithContentLanguage<Page<UserReview>>> {
+  const { data, contentLanguage } = await apiFetchWithMeta<Page<UserReview>>(
     `/api/users/${segment(userId)}/reviews${buildQuery(pageQuery(params))}`,
     options,
   );

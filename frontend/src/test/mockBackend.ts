@@ -392,7 +392,13 @@ const handlers = [
     if (!userExists(params.userId)) return notFound("user not found");
     const pagination = parsePagination(url.searchParams);
     if (!pagination.ok) return pagination.response;
-    const items = db.reviews.filter((review) => review.user_id === params.userId).sort(byDateDesc);
+    const items = db.reviews
+      .filter((review) => review.user_id === params.userId)
+      .sort(byDateDesc)
+      .map((review) => {
+        const movie = review.movie_id && HEX_ID.test(review.movie_id) ? findMovie(review.movie_id) : undefined;
+        return { ...review, movie: movie ? toSummary(movie) : null };
+      });
     return jsonWithLanguage(paginate(items, pagination.value.page, pagination.value.pageSize) as unknown as JsonBodyType, db.contentLanguage.reviews);
   }),
 

@@ -61,34 +61,26 @@ describe("Reseñas del usuario (spec §6.1, F6)", () => {
     expect(within(bandOfBrothers).getByText("Nota inferida por IA")).toBeInTheDocument();
   });
 
-  it("F6: mientras carga la ficha se ve un marcador; si la película no existe, 'Película no disponible'", async () => {
+  it("F6: muestra título y poster sin pedir GET /api/movies/{id}; con movie null muestra 'Película no disponible'", async () => {
     const missingMovie = nextHexId();
     mockBackend.setReviews([
       makeReview({ user_id: "usr_0042", movie_id: IDS.matrix, date: "2026-11-03T10:00:00Z" }),
       makeReview({ user_id: "usr_0042", movie_id: missingMovie, date: "2026-11-02T10:00:00Z" }),
       dirty.review({ user_id: "usr_0042", movie_id: "" }),
     ]);
-    const release = mockBackend.pause("GET", `/api/movies/${IDS.matrix}`);
     renderWithProviders(`/users/${IDS.userWithReviews}`);
 
     const list = await findReviewList();
     const [matrix, missing, orphan] = within(list).getAllByRole("listitem");
-    expect(within(matrix).getByText("Cargando película…")).toBeInTheDocument();
-    expect(await within(missing).findByText("Película no disponible")).toBeInTheDocument();
+    expect(within(matrix).getByRole("link", { name: "The Matrix" })).toHaveAttribute("href", `/movies/${IDS.matrix}`);
+    expect(within(missing).getByText("Película no disponible")).toBeInTheDocument();
     expect(within(missing).queryByRole("link")).not.toBeInTheDocument();
     expect(within(orphan).getByText("Película no disponible")).toBeInTheDocument();
     expect(within(orphan).getByText("Sin nota")).toBeInTheDocument();
-
-    release();
-    expect(await within(matrix).findByRole("link", { name: "The Matrix" })).toHaveAttribute("href", `/movies/${IDS.matrix}`);
-    expect(within(matrix).queryByText("Cargando película…")).not.toBeInTheDocument();
-    // Una película sin `movie_id` no se pide.
-    expect(mockBackend.requests("GET", "/api/movies/:movieId").map((request) => request.path).sort()).toEqual(
-      [`/api/movies/${IDS.matrix}`, `/api/movies/${missingMovie}`].sort(),
-    );
+    expect(mockBackend.requests("GET", "/api/movies/:movieId")).toHaveLength(0);
   });
 
-  it("F6: cada ficha se pide una sola vez y queda en caché, aunque se repita la película o se vuelva a la página", async () => {
+  it("F6: con películas repetidas y al paginar ida y vuelta nunca pide GET /api/movies/{id}", async () => {
     mockBackend.setReviews([
       ...Array.from({ length: 10 }, (_, index) =>
         makeReview({ user_id: "usr_0042", movie_id: IDS.matrix, date: `2026-11-${String(20 - index).padStart(2, "0")}T10:00:00Z` }),
@@ -98,14 +90,12 @@ describe("Reseñas del usuario (spec §6.1, F6)", () => {
     const { user } = renderWithProviders(`/users/${IDS.userWithReviews}`);
     const list = await findReviewList();
     await waitFor(() => expect(within(list).getAllByRole("link", { name: "The Matrix" })).toHaveLength(10));
-    expect(mockBackend.requests("GET", `/api/movies/${IDS.matrix}`)).toHaveLength(1);
 
     await user.click(screen.getByRole("button", { name: "Siguiente" }));
     expect(await screen.findByRole("link", { name: "The Godfather" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Anterior" }));
     await waitFor(() => expect(within(list).getAllByRole("link", { name: "The Matrix" })).toHaveLength(10));
-    expect(mockBackend.requests("GET", `/api/movies/${IDS.matrix}`)).toHaveLength(1);
-    expect(mockBackend.requests("GET", `/api/movies/${IDS.godfather}`)).toHaveLength(1);
+    expect(mockBackend.requests("GET", "/api/movies/:movieId")).toHaveLength(0);
   });
 
   it("F6: paginación: 'Página 1 de 2'; 'Siguiente' muestra las 2 restantes y la página va en la URL", async () => {

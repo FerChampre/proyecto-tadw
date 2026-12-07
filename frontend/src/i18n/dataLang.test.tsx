@@ -17,7 +17,7 @@ const SCREENS: { name: string; route: string; paths: string[] }[] = [
     route: `/movies/${IDS.matrix}`,
     paths: ["/api/movies/:movieId", "/api/movies/:movieId/reviews", "/api/movies/:movieId/similar"],
   },
-  { name: "reseñas del usuario", route: `/users/${IDS.userWithReviews}`, paths: ["/api/users/:userId/reviews", "/api/movies/:movieId"] },
+  { name: "reseñas del usuario", route: `/users/${IDS.userWithReviews}`, paths: ["/api/users/:userId/reviews"] },
   { name: "auditoría", route: "/audit", paths: ["/api/audit/summary", "/api/audit/records"] },
 ];
 
@@ -27,11 +27,14 @@ describe("B1: todos los pedidos de cada pantalla llevan la cookie lang=es (y nin
       renderWithProviders(screenCase.route, { userId: "usr_0042" });
       await waitForRequests("/api/status", "/api/users", ...screenCase.paths);
       const seen = mockBackend.requestsSeen();
-      expect(seen.length).toBeGreaterThan(3);
+      expect(seen.length).toBeGreaterThanOrEqual(3);
       for (const request of seen) {
         expect(request.langs, `${request.method} ${request.path}${request.url.search}`).toEqual(["es"]);
         // El idioma va en la cookie, nunca en la query.
         expect(request.queryLangs).toEqual([]);
+      }
+      if (screenCase.name === "reseñas del usuario") {
+        expect(mockBackend.requests("GET", "/api/movies/:movieId")).toHaveLength(0);
       }
     });
 
@@ -39,10 +42,13 @@ describe("B1: todos los pedidos de cada pantalla llevan la cookie lang=es (y nin
       renderWithProviders(screenCase.route, { userId: "usr_0042", lang: "en" });
       await waitForRequests("/api/status", "/api/users", ...screenCase.paths);
       const seen = mockBackend.requestsSeen();
-      expect(seen.length).toBeGreaterThan(3);
+      expect(seen.length).toBeGreaterThanOrEqual(3);
       for (const request of seen) {
         expect(request.url.search, `${request.method} ${request.path}`).not.toContain("lang");
         expect(request.langs, `${request.method} ${request.path}`).toEqual([]);
+      }
+      if (screenCase.name === "reseñas del usuario") {
+        expect(mockBackend.requests("GET", "/api/movies/:movieId")).toHaveLength(0);
       }
     });
   }

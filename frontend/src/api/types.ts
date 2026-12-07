@@ -153,6 +153,14 @@ export interface PublicReview {
   date: string | null;
 }
 
+/**
+ * Reseña del historial de un usuario (`GET /users/{user_id}/reviews`): `PublicReview` hidratada
+ * por el backend con `MovieSummary | null` (nunca se pide `GET /api/movies/{id}` desde la lista).
+ */
+export interface UserReview extends PublicReview {
+  movie: MovieSummary | null;
+}
+
 /** Cuerpo de `POST /movies/{movie_id}/reviews`: `comment` ya sin espacios al inicio ni al final. */
 export interface ReviewSubmission {
   user_id: string;

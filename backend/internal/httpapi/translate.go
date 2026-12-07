@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -124,13 +126,85 @@ func (apiServer *server) serveUserReviews(writer http.ResponseWriter, request *h
 		return
 	}
 
-	if !apiServer.shouldTranslate(lang) {
-		writer.Header().Set("Content-Language", defaultLangCode)
-		writeRawJSON(writer, http.StatusOK, raw)
+	hydratedPage, hydratedRaw, err := apiServer.hydrateUserReviewsPage(request.Context(), raw)
+	if err != nil {
+		apiServer.handleUpstreamError(writer, "catalog-api", err)
 		return
 	}
 
-	apiServer.serveTranslatedReviewPage(writer, request, lang, raw)
+	if !apiServer.shouldTranslate(lang) {
+		writer.Header().Set("Content-Language", defaultLangCode)
+		writeRawJSON(writer, http.StatusOK, hydratedRaw)
+		return
+	}
+
+	apiServer.serveTranslatedReviewPageMap(writer, request, lang, hydratedPage, hydratedRaw)
+}
+
+func (apiServer *server) hydrateUserReviewsPage(ctx context.Context, raw json.RawMessage) (map[string]any, json.RawMessage, error) {
+	page, err := decodeJSONObjectWithNumbers(raw)
+	if err != nil || page == nil {
+		return nil, nil, fmt.Errorf("%w: decode user reviews page: %v", clients.ErrDependencyUnavailable, err)
+	}
+
+	rawItems, ok := page["items"].([]any)
+	if !ok || len(rawItems) == 0 {
+		return page, raw, nil
+	}
+
+	seenIDs := make(map[string]struct{}, len(rawItems))
+	validIDs := make([]string, 0, len(rawItems))
+	for _, elem := range rawItems {
+		obj, ok := elem.(map[string]any)
+		if !ok {
+			continue
+		}
+		movieID, _ := obj["movie_id"].(string)
+		if !isValidHexID(movieID) {
+			continue
+		}
+		if _, exists := seenIDs[movieID]; exists {
+			continue
+		}
+		seenIDs[movieID] = struct{}{}
+		validIDs = append(validIDs, movieID)
+	}
+
+	var byID map[string]clients.MovieSummary
+	if len(validIDs) > 0 {
+		summaries, err := apiServer.catalogClient.GetMoviesByIDs(ctx, validIDs)
+		if err != nil {
+			return nil, nil, err
+		}
+		byID = make(map[string]clients.MovieSummary, len(summaries))
+		for _, summary := range summaries {
+			if summary.Genres == nil {
+				summary.Genres = []string{}
+			}
+			byID[summary.ID] = summary
+		}
+	}
+
+	for _, elem := range rawItems {
+		obj, ok := elem.(map[string]any)
+		if !ok {
+			continue
+		}
+		movieID, _ := obj["movie_id"].(string)
+		if isValidHexID(movieID) {
+			if summary, found := byID[movieID]; found {
+				obj["movie"] = summary
+				continue
+			}
+		}
+		obj["movie"] = nil
+	}
+
+	hydratedRaw, err := json.Marshal(page)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: encode hydrated user reviews page: %v", clients.ErrDependencyUnavailable, err)
+	}
+	return page, hydratedRaw, nil
 }
 
 func (apiServer *server) shouldTranslate(lang string) bool {
@@ -181,11 +255,14 @@ func (apiServer *server) serveTranslatedReviewPage(writer http.ResponseWriter, r
 		apiServer.fallbackEnglish(writer, raw, "decode review page failed", lang, err)
 		return
 	}
+	apiServer.serveTranslatedReviewPageMap(writer, request, lang, page, raw)
+}
 
+func (apiServer *server) serveTranslatedReviewPageMap(writer http.ResponseWriter, request *http.Request, lang string, page map[string]any, fallbackRaw json.RawMessage) {
 	rawItems, ok := page["items"].([]any)
 	if !ok || len(rawItems) == 0 {
 		writer.Header().Set("Content-Language", lang)
-		writeRawJSON(writer, http.StatusOK, raw)
+		writeRawJSON(writer, http.StatusOK, fallbackRaw)
 		return
 	}
 
@@ -215,13 +292,13 @@ func (apiServer *server) serveTranslatedReviewPage(writer http.ResponseWriter, r
 
 	if len(translateItems) == 0 {
 		writer.Header().Set("Content-Language", lang)
-		writeRawJSON(writer, http.StatusOK, raw)
+		writeRawJSON(writer, http.StatusOK, fallbackRaw)
 		return
 	}
 
 	translated, err := apiServer.translateAllStrictly(request, lang, translateItems)
 	if err != nil {
-		apiServer.fallbackEnglish(writer, raw, "reviews translation degraded to english", lang, err)
+		apiServer.fallbackEnglish(writer, fallbackRaw, "reviews translation degraded to english", lang, err)
 		return
 	}
 

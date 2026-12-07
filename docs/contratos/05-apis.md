@@ -20,7 +20,7 @@ La consume el frontend a través de su proxy. El backend es el único punto de e
 |---|---|---|
 | `GET /status` | `{ "state": "curation_finished", "features": { "vote": true, "recommendations": false } }`. `state` es `initializing`, `curation_started`, `curation_finished` o `indexed` ([02-maquina-de-estados.md](02-maquina-de-estados.md) §2). | — |
 | `GET /users` | `{ "items": [User] }`: los 2.000 usuarios, desde la lista del backend (D9). | — |
-| `GET /users/{user_id}/reviews?page=&page_size=` | `Page<PublicReview>`: las reseñas del usuario, ordenadas por `date` descendente (las `null` al final). Con `comment` traducido si `lang=es` (§1.1); emite `Content-Language` y `Vary: Cookie`. | 400, 404 |
+| `GET /users/{user_id}/reviews?page=&page_size=` | `Page<UserReview>`: las reseñas del usuario, ordenadas por `date` descendente (las `null` al final), con `movie` (`MovieSummary \| null`) hidratado en lote desde `catalog-api` (`GET /v1/movies?ids=…`) sin traducir. Con `comment` traducido si `lang=es` (§1.1); emite `Content-Language` y `Vary: Cookie`. | 400, 404, 503 `dependency_unavailable` |
 | `GET /genres` | `{ "items": [{ "value": "Action", "label": "Acción" }, …] }`: el catálogo cerrado de 25 géneros, con la etiqueta en el idioma de la cookie `lang` (§1.1) y `Vary: Cookie`. `value` es el que se usa para filtrar. | — |
 | `GET /movies?q=&genre=&page=&page_size=` | `Page<MovieSummary>` | 400 |
 | `GET /movies/{movie_id}` | `MovieDetail`: `plot` y `fullplot` traducidos si `lang=es` (§1.1, conservando `title` intacto); emite `Content-Language` y `Vary: Cookie`. | 400, 404 |
@@ -48,7 +48,7 @@ Lo agregó el frontend el 2026-12-06 para la traducción de contenidos (RF-LLM-0
   - Cualquier otro valor se trata silenciosamente como inglés, sin error: es una preferencia, no un parámetro del pedido.
 - **Qué se traduce:**
   - `plot` y `fullplot` de `MovieDetail`;
-  - `comment` de `PublicReview`, en las reseñas de la película y en las del usuario;
+  - `comment` de `PublicReview` / `UserReview`, en las reseñas de la película y en las del usuario (ningún campo de `movie` se traduce);
   - las etiquetas (`label`) de `GET /genres`, con mapa estático fijo en español (sin llamar al LLM).
 - **Qué no se traduce:**
   - identificadores;

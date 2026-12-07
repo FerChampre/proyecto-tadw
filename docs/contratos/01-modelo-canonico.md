@@ -189,6 +189,7 @@ Vistas que usan las APIs (los endpoints se definen en el documento de API):
 | `MovieSummary` (listados) | `id`, `title`, `year`, `genres`, `poster`, `imdb.rating` |
 | `MovieDetail` (ficha) | Todos los de la §3.1, salvo los que quedan fuera del contrato. |
 | `PublicReview` | `id`, `movie_id`, `user_id`, `user_name`, `rating`, `rating_source`, `comment`, `date`. **Sin `user_email`.** |
+| `UserReview` (reseñas del usuario en backend) | Todos los campos de `PublicReview` más `movie` (`MovieSummary \| null`). **Sin `user_email`.** |
 | `User` (selector) | `user_id`, `user_name` |
 | `AuditRecord` (`/audit`) | `record_id`, `category`, `action`, `collection`, `document_id`, `field`, `before`, `after`, `source`, `justification`, `occurred_at` |
 
