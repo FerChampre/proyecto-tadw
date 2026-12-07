@@ -171,7 +171,7 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-openai_compatible}
       LLM_BASE_URL: http://ollama:11434/v1
       LLM_MODEL: *llm-model
-      LLM_TRANSLATION_MODEL: ${LLM_TRANSLATION_MODEL:-qwen2.5:0.5b}
+      LLM_TRANSLATION_MODEL: *llm-model
       LLM_TIMEOUT_S: "60"
       # Reseñas por llamada al modelo. Con el contexto de 2048 tokens de ollama entran
       # hasta unas 12; para más, subir también OLLAMA_CONTEXT_LENGTH (ollama/Dockerfile).
@@ -238,7 +238,7 @@ services:
     <<: *app
     build: ./translator
     environment:
-      <<: [*retry-env, *llm-batch]
+      <<: *llm-batch
       LLM_ADAPTER_URL: http://llm-adapter:8000
       LLM_ADAPTER_TIMEOUT_S: "60"
       TRANSLATION_MAX_ITEMS: "100"

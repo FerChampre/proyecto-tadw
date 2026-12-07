@@ -225,3 +225,95 @@ func TestStoreErrorsDegradeGracefully(t *testing.T) {
 		t.Fatalf("res=%+v", res)
 	}
 }
+
+func TestCallerCancelReturnsImmediatelyWhileInFlightBatchPersists(t *testing.T) {
+	store := newTempStore(t)
+	var startedOnce sync.Once
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	fc := &fakeClient{fn: func(_ context.Context, lang string, items []client.TranslateItem) ([]client.TranslateResult, error) {
+		startedOnce.Do(func() { close(started) })
+		<-release
+		out := make([]client.TranslateResult, len(items))
+		for i, it := range items {
+			txt := "[" + lang + "] " + it.Text
+			out[i] = client.TranslateResult{ID: it.ID, Text: &txt}
+		}
+		return out, nil
+	}}
+
+	svc := New(store, fc, 1, 2*time.Second, discardLogger())
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := svc.Translate(reqCtx, "es", []InputItem{
+			{ID: "1", Text: "one"},
+			{ID: "2", Text: "two"},
+		})
+		done <- err
+	}()
+
+	<-started
+	cancelReq()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got err=%v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Translate blocked despite caller context cancellation")
+	}
+
+	close(release)
+	svc.Wait()
+
+	if fc.calls.Load() != 2 {
+		t.Fatalf("expected background batching to finish all 2 calls, got %d", fc.calls.Load())
+	}
+
+	res, stats, err := svc.Translate(context.Background(), "es", []InputItem{
+		{ID: "1", Text: "one"},
+		{ID: "2", Text: "two"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.CacheHits != 2 || stats.CacheMisses != 0 || !res[0].Cached || !res[1].Cached {
+		t.Fatalf("expected persisted cache hits after background finish, stats=%+v res=%+v", stats, res)
+	}
+}
+
+func TestServiceShutdownCancelsPendingChunksAndDrainsWithWait(t *testing.T) {
+	store := newTempStore(t)
+	serviceCtx, cancelSvc := context.WithCancel(context.Background())
+	defer cancelSvc()
+
+	var fc *fakeClient
+	fc = &fakeClient{fn: func(_ context.Context, lang string, items []client.TranslateItem) ([]client.TranslateResult, error) {
+		if fc.calls.Load() == 1 {
+			cancelSvc()
+		}
+		out := make([]client.TranslateResult, len(items))
+		for i, it := range items {
+			txt := "[" + lang + "] " + it.Text
+			out[i] = client.TranslateResult{ID: it.ID, Text: &txt}
+		}
+		return out, nil
+	}}
+
+	svc := New(store, fc, 1, 2*time.Second, discardLogger()).WithLifecycleContext(serviceCtx)
+	_, _, err := svc.Translate(context.Background(), "es", []InputItem{
+		{ID: "1", Text: "one"},
+		{ID: "2", Text: "two"},
+	})
+	if !errors.Is(err, client.ErrUnavailable) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got err=%v, want wrapped ErrUnavailable + context.Canceled", err)
+	}
+	svc.Wait()
+	if fc.calls.Load() != 1 {
+		t.Fatalf("expected pending chunk to be aborted after service shutdown, got calls=%d", fc.calls.Load())
+	}
+}

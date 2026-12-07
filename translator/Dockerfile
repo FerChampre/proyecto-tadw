@@ -10,9 +10,14 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/transla
 
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates && mkdir -p /data/cache
+RUN apk add --no-cache ca-certificates \
+  && adduser -D -u 10001 appuser \
+  && mkdir -p /data/cache \
+  && chown -R appuser:appuser /data/cache
 
 COPY --from=builder /out/translator /usr/local/bin/translator
+
+USER appuser
 
 EXPOSE 8000
 

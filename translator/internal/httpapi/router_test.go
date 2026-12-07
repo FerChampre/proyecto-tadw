@@ -59,19 +59,28 @@ func TestHealthAndMethodAndNotFoundEnvelopes(t *testing.T) {
 	}
 	r.Body.Close()
 
-	r405h, _ := http.Post(srv.URL+"/health", "application/json", nil)
+	r405h, err := http.Post(srv.URL+"/health", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer r405h.Body.Close()
 	if r405h.StatusCode != 405 || r405h.Header.Get("Allow") != "GET" {
 		t.Fatalf("POST /health status=%d allow=%q", r405h.StatusCode, r405h.Header.Get("Allow"))
 	}
 
-	r405t, _ := http.Get(srv.URL + "/v1/translate")
+	r405t, err := http.Get(srv.URL + "/v1/translate")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer r405t.Body.Close()
 	if r405t.StatusCode != 405 || r405t.Header.Get("Allow") != "POST" {
 		t.Fatalf("GET /v1/translate status=%d allow=%q", r405t.StatusCode, r405t.Header.Get("Allow"))
 	}
 
-	r404, _ := http.Get(srv.URL + "/v1/unknown")
+	r404, err := http.Get(srv.URL + "/v1/unknown")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer r404.Body.Close()
 	var errPayload map[string]map[string]any
 	_ = json.NewDecoder(r404.Body).Decode(&errPayload)
@@ -101,10 +110,13 @@ func TestTranslateHappyPathCacheAndErrors(t *testing.T) {
 	}
 
 	// 2. Segunda llamada idéntica -> cached: true
-	resp2, _ := http.Post(srv.URL+"/v1/translate", "application/json", strings.NewReader(`{
+	resp2, err := http.Post(srv.URL+"/v1/translate", "application/json", strings.NewReader(`{
 		"target_lang": "es",
 		"items": [{"id": "p1", "text": "A hero rises.", "preserve_terms": ["Inception"]}]
 	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer resp2.Body.Close()
 	var body2 map[string]any
 	_ = json.NewDecoder(resp2.Body).Decode(&body2)
@@ -150,7 +162,10 @@ func TestTranslateHappyPathCacheAndErrors(t *testing.T) {
 		{`{"target_lang":"es","items":[{"id":"a","text":"  "}]}`, "items[0].text"},
 	}
 	for _, tc := range badCases {
-		rb, _ := http.Post(srv.URL+"/v1/translate", "application/json", strings.NewReader(tc.body))
+		rb, err := http.Post(srv.URL+"/v1/translate", "application/json", strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
 		var p map[string]map[string]any
 		_ = json.NewDecoder(rb.Body).Decode(&p)
 		rb.Body.Close()
@@ -164,7 +179,10 @@ func TestTranslateHappyPathCacheAndErrors(t *testing.T) {
 	srv503, _ := newTestServer(t, &mockLLMClient{fn: func(context.Context, string, []client.TranslateItem) ([]client.TranslateResult, error) {
 		return nil, fmt.Errorf("%w: down", client.ErrUnavailable)
 	}}, 10)
-	r503, _ := http.Post(srv503.URL+"/v1/translate", "application/json", strings.NewReader(`{"target_lang":"es","items":[{"id":"1","text":"hi"}]}`))
+	r503, err := http.Post(srv503.URL+"/v1/translate", "application/json", strings.NewReader(`{"target_lang":"es","items":[{"id":"1","text":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer r503.Body.Close()
 	if r503.StatusCode != 503 || r503.Header.Get("Retry-After") == "" {
 		t.Fatalf("expected 503 + Retry-After, got %d %q", r503.StatusCode, r503.Header.Get("Retry-After"))
@@ -173,7 +191,10 @@ func TestTranslateHappyPathCacheAndErrors(t *testing.T) {
 	srv500, _ := newTestServer(t, &mockLLMClient{fn: func(context.Context, string, []client.TranslateItem) ([]client.TranslateResult, error) {
 		return nil, fmt.Errorf("%w: bad model", client.ErrConfig)
 	}}, 10)
-	r500, _ := http.Post(srv500.URL+"/v1/translate", "application/json", strings.NewReader(`{"target_lang":"es","items":[{"id":"1","text":"hi"}]}`))
+	r500, err := http.Post(srv500.URL+"/v1/translate", "application/json", strings.NewReader(`{"target_lang":"es","items":[{"id":"1","text":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer r500.Body.Close()
 	if r500.StatusCode != 500 {
 		t.Fatalf("expected 500, got %d", r500.StatusCode)

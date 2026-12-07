@@ -5,7 +5,8 @@ Endpoints de cada servicio. Formatos de JSON, paginación (`Page<T>`) y errores 
 ```text
 navegador ──▶ frontend ──/api/*──▶ backend ──▶ catalog-api
                                       ├──────▶ recommender
-                                      └──────▶ auditor
+                                      ├──────▶ auditor
+                                      └──────▶ translator ──▶ llm-adapter ──▶ ollama (modelo local)
 sanitizer ──▶ llm-adapter ──▶ ollama (modelo local)
 recommender ──▶ catalog-api (exportación)
 ```
@@ -39,7 +40,7 @@ La consume el frontend a través de su proxy. El backend es el único punto de e
 
 ### 1.1 Idioma (cookie `lang`)
 
-Lo agregó el frontend el 2026-12-06 para la traducción de contenidos (RF-LLM-01). Detalle del lado del frontend: [frontend/cambios/01-idiomas-y-rediseno/spec.md](../../frontend/cambios/01-idiomas-y-rediseno/spec.md) §4 y §9.
+Lo agregó el frontend el 2026-12-06 para la traducción de contenidos (RF-LLM-01).
 
 - **El idioma va en la cookie `lang`**, no en la query ni en el cuerpo.
   - La escribe el frontend cuando el usuario elige el idioma, y el navegador la manda sola en todos los pedidos a `/api`, incluidos los `POST`. El backend lee la **primera** cookie `lang`.
@@ -159,8 +160,27 @@ Si más adelante implementan la función opcional restante con LLM (chat cinéfi
 
 ## 6. `translator` (`/v1`, interno)
 
-Microservicio en Go 1.24 (`app_net`) encargado de la traducción dinámica (`RF-LLM-01`) con caché persistente SQLite WAL en volumen local (`translator_cache:/data/cache`), deduplicación intra-lote y deduplicación concurrente (`singleflight`). No accede a MongoDB ni tiene visibilidad sobre `ollama`/`llm_net`.
+Microservicio en Go 1.24 (`app_net`) encargado de la traducción dinámica (`RF-LLM-01`) con caché persistente SQLite WAL en volumen local (`translator_cache:/data/cache`), deduplicación intra-lote y deduplicación concurrente (`singleflight`). No accede a MongoDB, RabbitMQ ni tiene visibilidad sobre `ollama`/`llm_net`. Se ejecuta con usuario no-root (`appuser`) y escucha en `:8000` (`PORT`).
 
-| Método y ruta | Descripción |
+| Método y ruta | Respuesta |
 |---|---|
-| `POST /v1/translate` | Recibe `{"target_lang", "items": [{"id", "text", "preserve_terms"}]}` (`target_lang` en `{en, es}`, hasta `TRANSLATION_MAX_ITEMS`) y devuelve `{"target_lang", "items": [{"id", "text", "cached", "error"}]}`. Para `en` hace bypass directo sin tocar caché ni `llm-adapter`. Solo cachea traducciones válidas (`error: null`) con política LRU (`CACHE_MAX_ENTRIES`, por defecto `50000`). |
+| `GET /health` | `200 { "status": "ok" }` (independiente de `llm-adapter` y del estado de la caché SQLite). |
+| `POST /v1/translate` | Recibe `{"target_lang", "items": [{"id", "text", "preserve_terms"}]}` (`target_lang` en `{en, es}`, hasta `TRANSLATION_MAX_ITEMS`, `preserve_terms` hasta 20 términos por ítem) y devuelve `{"target_lang", "items": [{"id", "text", "cached", "error"}]}`. Para `"en"` hace bypass directo sin tocar caché ni `llm-adapter`. Solo cachea traducciones válidas (`error: null` y texto no vacío) con política LRU (`CACHE_MAX_ENTRIES`, por defecto `50000`). |
+
+**Códigos de error (`error.code`):**
+- `400 invalid_request`: JSON inválido o con datos adicionales, `target_lang` fuera de `{en, es}`, `items` vacío o `> TRANSLATION_MAX_ITEMS`, `id` vacío o duplicado, `text` en blanco, o `preserve_terms` con más de 20 elementos / elementos no string (`details.field` indica el campo).
+- `404 not_found` / `405 invalid_request`: ruta inexistente o método HTTP distinto del admitido (con cabecera `Allow`).
+- `503 dependency_unavailable` (con cabecera `Retry-After: 5`): `llm-adapter` no responde dentro de `LLM_ADAPTER_TIMEOUT_S`, responde `503`/`5xx` distinto de `internal_error`, o el cliente HTTP cancela la petición (`ctx.Done()`). Los lotes ya iniciados continúan bajo el contexto de ciclo de vida del servicio para persistir avances en caché y completar a otros solicitantes *singleflight*, y se drenan ordenadamente antes de cerrar SQLite al apagar.
+- `500 internal_error`: fallo inesperado o rechazo de configuración (`4xx`/`500 internal_error`) reportado por `llm-adapter`.
+
+**Variables de entorno efectivas:**
+
+| Variable | Por defecto | Descripción |
+|---|---|---|
+| `PORT` | `8000` | Puerto HTTP de escucha (`1..65535`). |
+| `LLM_ADAPTER_URL` | `http://llm-adapter:8000` | URL base HTTP(S) de `llm-adapter`. |
+| `LLM_ADAPTER_TIMEOUT_S` | `60` | Timeout por lote hacia `llm-adapter` (segundos). |
+| `LLM_BATCH_SIZE` | `20` | Máximo de ítems nuevos por llamada a `llm-adapter`. |
+| `TRANSLATION_MAX_ITEMS` | `100` | Límite máximo de ítems admitidos en `POST /v1/translate`. |
+| `CACHE_DB_PATH` | `/data/cache/translations.db` | Ruta al archivo SQLite WAL de traducciones. |
+| `CACHE_MAX_ENTRIES` | `50000` | Capacidad máxima con poda LRU de entradas cacheadas. |

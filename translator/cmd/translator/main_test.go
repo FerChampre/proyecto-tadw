@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -70,5 +71,25 @@ func TestRunStartsAndStopsCleanly(t *testing.T) {
 	cancel()
 	if code := <-done; code != 0 {
 		t.Fatalf("code=%d, want 0 (%s)", code, out.String())
+	}
+}
+
+func TestRunHTTPServerErrorShutsDownCleanly(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	out := &syncBuf{}
+	code := run(context.Background(), lookupMap(map[string]string{
+		"CACHE_DB_PATH": filepath.Join(t.TempDir(), "translations.db"),
+	}), out, ln.Addr().String())
+	if code != 1 {
+		t.Fatalf("code=%d, want 1 (%s)", code, out.String())
+	}
+	logs := out.String()
+	if !strings.Contains(logs, "el servidor HTTP falló") || !strings.Contains(logs, "translator detenido") {
+		t.Fatalf("expected server failure and clean stop logs, got: %s", logs)
 	}
 }
