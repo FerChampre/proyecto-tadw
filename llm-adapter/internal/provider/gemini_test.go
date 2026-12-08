@@ -258,7 +258,7 @@ func TestGeminiChatMapeaRolesYSchemaOpcional(t *testing.T) {
 		t.Fatalf("expected schema in generationConfig: %v", genCfg)
 	}
 
-	// Sin ResponseSchema no envía responseMimeType ni responseJsonSchema.
+	// Sin ResponseSchema ni System no envía responseMimeType, responseJsonSchema ni systemInstruction.
 	fg.reply = func(*http.Request) (int, string) {
 		return 200, geminiBody("STOP", textPart("Texto libre"))
 	}
@@ -267,6 +267,9 @@ func TestGeminiChatMapeaRolesYSchemaOpcional(t *testing.T) {
 	})
 	if err != nil || out2 != "Texto libre" {
 		t.Fatalf("out2=%q err=%v", out2, err)
+	}
+	if _, hasSys := fg.body["systemInstruction"]; hasSys {
+		t.Fatalf("unexpected systemInstruction when System is empty: %v", fg.body["systemInstruction"])
 	}
 	genCfg2 := fg.body["generationConfig"].(map[string]any)
 	if _, hasMime := genCfg2["responseMimeType"]; hasMime {
@@ -289,5 +292,23 @@ func TestGeminiChat429Y5xx(t *testing.T) {
 	_, err = g.Chat(context.Background(), ChatRequest{Messages: []ChatMessage{{Role: "user", Content: "Hi"}}})
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("expected ErrUnavailable, got %v", err)
+	}
+}
+
+func TestGeminiChatAplicaPisoDeTokensParaPensamiento(t *testing.T) {
+	fg := &fakeGemini{reply: func(*http.Request) (int, string) {
+		return 200, geminiBody("STOP", textPart(`{"intent":"search"}`))
+	}}
+	g := fg.start(t)
+	_, err := g.Chat(context.Background(), ChatRequest{
+		Messages:  []ChatMessage{{Role: "user", Content: "piratas"}},
+		MaxTokens: 80,
+	})
+	if err != nil {
+		t.Fatalf("Chat err = %v", err)
+	}
+	genCfg := fg.body["generationConfig"].(map[string]any)
+	if got := genCfg["maxOutputTokens"].(float64); got < float64(minGeminiChatTokens) {
+		t.Fatalf("expected maxOutputTokens >= %d to allow thinking tokens, got %v", minGeminiChatTokens, got)
 	}
 }

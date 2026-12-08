@@ -15,10 +15,12 @@ import (
 
 // Tokens de salida que se le permiten a Gemini por reseña, más un margen. Es holgado a
 // propósito: si el modelo gasta tokens en pensar, cuentan contra este límite, y cortar
-// la respuesta a la mitad la vuelve ilegible.
+// la respuesta a la mitad la vuelve ilegible. En Chat aplicamos un piso mínimo equivalente
+// para que Gemini 3.x tenga presupuesto para pensar + emitir el JSON completo sin MAX_TOKENS.
 const (
 	geminiTokensPerItem = 256
 	geminiTokensBase    = 512
+	minGeminiChatTokens = 1024
 )
 
 // QuotaError es un 429 de Gemini (cuota agotada). Envuelve ErrUnavailable: para el
@@ -81,7 +83,7 @@ type geminiGenerationConfig struct {
 }
 
 type geminiRequest struct {
-	SystemInstruction geminiContent          `json:"systemInstruction"`
+	SystemInstruction *geminiContent         `json:"systemInstruction,omitempty"`
 	Contents          []geminiContent        `json:"contents"`
 	GenerationConfig  geminiGenerationConfig `json:"generationConfig"`
 }
@@ -112,8 +114,8 @@ func (g *Gemini) Infer(ctx context.Context, items []Item) ([]Output, error) {
 // Chat hace una llamada conversacional a Gemini y devuelve texto o JSON según ResponseSchema.
 func (g *Gemini) Chat(ctx context.Context, chatReq ChatRequest) (string, error) {
 	maxTokens := chatReq.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = 512
+	if maxTokens < minGeminiChatTokens {
+		maxTokens = minGeminiChatTokens
 	}
 	contents := make([]geminiContent, 0, len(chatReq.Messages))
 	for _, msg := range chatReq.Messages {
@@ -132,9 +134,11 @@ func (g *Gemini) Chat(ctx context.Context, chatReq ChatRequest) (string, error) 
 		genCfg.ResponseJSONSchema = chatReq.ResponseSchema
 	}
 	payloadReq := geminiRequest{
-		SystemInstruction: geminiContent{Parts: []geminiPart{{Text: chatReq.System}}},
-		Contents:          contents,
-		GenerationConfig:  genCfg,
+		Contents:         contents,
+		GenerationConfig: genCfg,
+	}
+	if strings.TrimSpace(chatReq.System) != "" {
+		payloadReq.SystemInstruction = &geminiContent{Parts: []geminiPart{{Text: chatReq.System}}}
 	}
 	payload, err := json.Marshal(payloadReq)
 	if err != nil {
@@ -175,7 +179,7 @@ func (g *Gemini) doGenerateContent(ctx context.Context, payload []byte) (string,
 
 func (g *Gemini) request(items []Item) geminiRequest {
 	return geminiRequest{
-		SystemInstruction: geminiContent{Parts: []geminiPart{{Text: systemPrompt}}},
+		SystemInstruction: &geminiContent{Parts: []geminiPart{{Text: systemPrompt}}},
 		Contents:          []geminiContent{{Role: "user", Parts: []geminiPart{{Text: numberedReviews(items)}}}},
 		GenerationConfig: geminiGenerationConfig{
 			ResponseMimeType:   "application/json",
