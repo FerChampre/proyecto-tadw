@@ -10,8 +10,8 @@ export const auditMessages = defineMessages({
   documentTitle: { en: "Audit", es: "Auditoría" },
   title: { en: "Curation audit", es: "Auditoría de la curación" },
   intro: {
-    en: "Every correction the sanitizer made to the dataset: what was wrong, what it did, the value before and after and, for ratings the LLM resolved, its justification.",
-    es: "Cada corrección que hizo el sanitizador sobre el dataset: qué estaba mal, qué se hizo, el valor de antes y el de después y, en las notas que resolvió el LLM, su justificación.",
+    en: "Every correction the sanitizer made to the dataset: what was wrong, what it did, the value before and after and, for ratings the LLM resolved, the review it read and its justification.",
+    es: "Cada corrección que hizo el sanitizador sobre el dataset: qué estaba mal, qué se hizo, el valor de antes y el de después y, en las notas que resolvió el LLM, la reseña que leyó y su justificación.",
   },
 
   // --- Resumen
@@ -115,9 +115,11 @@ export const auditMessages = defineMessages({
   // --- Fila y detalle
   toggleDetail: { en: "View record details", es: "Ver detalle del registro" },
   viewMovie: { en: "View the movie page", es: "Ver la ficha de la película" },
+  movieRemoved: { en: "This movie was removed: it no longer has a page.", es: "Esta película se eliminó: ya no tiene ficha." },
   wholeDocument: { en: "The whole document", es: "El documento entero" },
   before: { en: "Before", es: "Antes" },
   after: { en: "After", es: "Después" },
+  llmInput: { en: "Review the LLM rated", es: "Reseña que calificó el LLM" },
   justificationLlm: { en: "LLM justification", es: "Justificación del LLM" },
   justification: { en: "Justification", es: "Justificación" },
   keptMovieBefore: { en: "The movie kept is ", es: "Se conserva la película " },

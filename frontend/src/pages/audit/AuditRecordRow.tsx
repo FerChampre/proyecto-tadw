@@ -31,9 +31,18 @@ export interface AuditRecordRowProps {
 }
 
 /**
+ * Si el registro eliminó la película: borrada, o copia fusionada en otra (`merged` sin
+ * `field`; con `field`, es un campo completado en la que se conservó, que sigue existiendo).
+ */
+function removesMovie(record: AuditRecord): boolean {
+  return record.action === "deleted" || (record.action === "merged" && record.field == null);
+}
+
+/**
  * Un registro del explorador (spec §11): fecha y hora local, categoría, acción, colección,
- * documento (enlaza a la ficha si es de `movies`), campo y origen (el LLM con una etiqueta).
- * Al expandirlo se ven "Antes" y "Después" lado a lado y, si lo hay, la justificación del LLM.
+ * documento (enlaza a la ficha si es de `movies` y la película sigue existiendo), campo y
+ * origen (el LLM con una etiqueta). Al expandirlo se ven "Antes" y "Después" lado a lado y,
+ * en las imputaciones, la reseña que leyó el LLM y su justificación.
  */
 export function AuditRecordRow({ record, expanded, striped = false, onToggle }: AuditRecordRowProps) {
   const detailId = useId();
@@ -42,6 +51,7 @@ export function AuditRecordRow({ record, expanded, striped = false, onToggle }: 
   const { categoryLabel, actionLabel, collectionLabel, sourceLabel } = useVocabulary();
   const date = formatDateTime(record.occurred_at);
   const isMovie = record.collection === "movies";
+  const linksToMovie = isMovie && !removesMovie(record);
 
   return (
     <>
@@ -74,7 +84,7 @@ export function AuditRecordRow({ record, expanded, striped = false, onToggle }: 
         </td>
         <td className={`${cell} text-humo`}>{collectionLabel(record.collection)}</td>
         <td className={`${cell} text-xs tabular-nums`}>
-          {isMovie ? (
+          {linksToMovie ? (
             <Link
               to={`/movies/${encodeURIComponent(record.document_id)}`}
               className="text-humo underline-offset-2 hover:text-pantalla hover:underline"
@@ -83,7 +93,9 @@ export function AuditRecordRow({ record, expanded, striped = false, onToggle }: 
               {record.document_id}
             </Link>
           ) : (
-            <span className="text-pantalla/80">{record.document_id}</span>
+            <span className="text-pantalla/80" title={isMovie ? t.movieRemoved : undefined}>
+              {record.document_id}
+            </span>
           )}
         </td>
         <td className={`${cell} text-xs text-humo`}>
@@ -117,6 +129,14 @@ function AuditRecordDetail({ record }: { record: AuditRecord }) {
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-linea bg-sala p-3 sm:p-4">
+      {record.llm_input && (
+        <figure className="rounded-lg border border-linea bg-butaca px-3 py-2.5">
+          <figcaption className="text-xs font-semibold text-humo">{t.llmInput}</figcaption>
+          <blockquote className="mt-1 max-h-48 overflow-auto text-sm leading-relaxed whitespace-pre-wrap break-words text-pantalla/90 [overflow-wrap:anywhere]">
+            {record.llm_input}
+          </blockquote>
+        </figure>
+      )}
       <div className="grid gap-3 md:grid-cols-2">
         <ValuePanel label={t.before} value={record.before} dot="bg-alerta" />
         <ValuePanel label={t.after} value={record.after} dot="bg-bien" />

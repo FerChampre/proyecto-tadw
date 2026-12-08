@@ -55,7 +55,7 @@ Lo agregó el frontend el 2026-12-06 para la traducción de contenidos (RF-LLM-0
   - identificadores;
   - títulos y nombres propios: `title`, `cast`, `directors`, `writers`, `user_name`;
   - valores de vocabulario cerrado: `genres` en las vistas de películas (siguen siendo valores, que el frontend muestra con la etiqueta de `GET /genres`), `type`, `rated`, `state`, `strategy`, `category`, `action`, `source`, `rating_source`;
-  - los datos de auditoría (`before`, `after`, `justification`), que son evidencia;
+  - los datos de auditoría (`before`, `after`, `justification`, `llm_input`), que son evidencia;
   - `error.message`, que el frontend no muestra.
 - **`Content-Language` y `Vary: Cookie`:** las respuestas con texto libre traducible (`GET /movies/{movie_id}`, `GET /movies/{movie_id}/reviews`, `GET /users/{user_id}/reviews`) llevan `Content-Language: es` solo si todos esos textos quedaron en español, o `en` si está en inglés o alguno falló/degradó; además, todas las rutas dependientes de la cookie (`GET /genres`, ficha y reseñas) emiten `Vary: Cookie` (las rutas independientes de ella no la emiten).
 - **Una lectura nunca falla por la traducción.** Si el traductor/LLM no responde dentro de `TRANSLATOR_TIMEOUT_S` (`25` s, por debajo de los `30` s del proxy nginx) o devuelve algún ítem con error, se devuelve el original completo con `Content-Language: en` sin mezclar idiomas. Durante el cold start, el `llm-adapter` está ocupado infiriendo notas y `backend` omite traducir hasta `curation_finished`.

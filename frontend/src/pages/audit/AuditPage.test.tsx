@@ -133,6 +133,7 @@ describe("Auditoría (spec §11)", () => {
         after: 3,
         source: "llm",
         justification: "Es tibia: no deja huella, pero se deja ver.",
+        llm_input: "Not bad, but it doesn't leave a lasting impression.\nWatchable.",
       }),
     ]);
     const { user } = renderWithProviders("/audit");
@@ -146,6 +147,9 @@ describe("Auditoría (spec §11)", () => {
     expect(within(screen.getByRole("group", { name: "Antes" })).getByText("999")).toBeInTheDocument();
     expect(within(screen.getByRole("group", { name: "Después" })).getByText("3")).toBeInTheDocument();
     expect(screen.getByText("Es tibia: no deja huella, pero se deja ver.")).toBeInTheDocument();
+    // La reseña que leyó el LLM, tal cual (con su salto de línea), para poder juzgar la nota.
+    const review = screen.getByText((_, element) => element?.tagName === "BLOCKQUOTE" && element.textContent === "Not bad, but it doesn't leave a lasting impression.\nWatchable.");
+    expect(review.closest("figure")).toHaveTextContent("Reseña que calificó el LLM");
 
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -179,8 +183,9 @@ describe("Auditoría (spec §11)", () => {
     const before = within(screen.getByRole("group", { name: "Antes" })).getByText(/user_email/);
     expect(before.textContent).toBe('{\n  "id": "6af3753f68313c9a2da18b96",\n  "rating": 2,\n  "user_email": "morgan@uns.edu.ar"\n}');
     expect(within(screen.getByRole("group", { name: "Después" })).getByText("—")).toBeInTheDocument();
-    // Un registro de regla no tiene justificación.
+    // Un registro de regla no tiene justificación ni reseña del LLM (el comentario va en "Antes").
     expect(screen.queryByText("Justificación del LLM")).not.toBeInTheDocument();
+    expect(screen.queryByText("Reseña que calificó el LLM")).not.toBeInTheDocument();
   });
 
   it("A6: document_id 'abc' da error en el campo y no se pide; uno válido en mayúsculas se pide en minúsculas", async () => {
@@ -366,6 +371,32 @@ describe("Auditoría (spec §11)", () => {
     expect(within(review).queryByRole("link")).not.toBeInTheDocument();
   });
 
+  it("§11: no enlaza a la ficha de una película que el registro eliminó (borrada o copia fusionada)", async () => {
+    const copy = "573a13a4f29313caabd10527";
+    const untitled = "573a13a4f29313caabd10528";
+    mockBackend.setAuditRecords([
+      // Copia fusionada: ya no existe; el detalle enlaza a la que se conservó.
+      makeAuditRecord({ record_id: "copy", category: "duplicate_movie", action: "merged", document_id: copy, field: null, before: { id: copy }, after: IDS.matrix, occurred_at: "2026-12-06T06:00:04Z" }),
+      // Campo completado en la que se conservó: existe, así que enlaza.
+      makeAuditRecord({ record_id: "kept", category: "duplicate_movie", action: "merged", document_id: IDS.matrix, field: "fullplot", before: null, after: "Plot.", occurred_at: "2026-12-06T06:00:03Z" }),
+      makeAuditRecord({ record_id: "untitled", category: "missing_title", action: "deleted", document_id: untitled, field: null, before: { id: untitled }, after: null, occurred_at: "2026-12-06T06:00:02Z" }),
+    ]);
+    const { user } = renderWithProviders("/audit");
+    await waitForRows(3);
+    const [merged, completed, deleted] = recordRows();
+
+    for (const [row, id] of [[merged, copy], [deleted, untitled]] as const) {
+      expect(within(row).queryByRole("link")).not.toBeInTheDocument();
+      expect(within(row).getByText(id)).toHaveAttribute("title", "Esta película se eliminó: ya no tiene ficha.");
+    }
+    expect(within(completed).getByRole("link", { name: IDS.matrix })).toHaveAttribute("href", `/movies/${IDS.matrix}`);
+
+    // El enlace útil de la copia es el de la película que se conservó, en el detalle.
+    await user.click(within(merged).getByRole("button", { name: "Ver detalle del registro" }));
+    const detail = merged.nextElementSibling as HTMLElement;
+    expect(within(detail).getByRole("link", { name: IDS.matrix })).toHaveAttribute("href", `/movies/${IDS.matrix}`);
+  });
+
   it("§11: un código desconocido se muestra tal cual y su fila del resumen no filtra", async () => {
     mockBackend.setAuditRecords([makeAuditRecord({ category: "future_category", action: "exploded" })]);
     renderWithProviders("/audit");
@@ -425,7 +456,7 @@ describe("Auditoría (spec §11)", () => {
   it("L12: en inglés, la pantalla, las etiquetas y la fecha con las mismas opciones de Intl", async () => {
     mockBackend.setAuditRecords([
       makeAuditRecord({ record_id: "a", category: "duplicate_movie", action: "merged", collection: "movies", source: "rule", document_id: IDS.matrix, occurred_at: LAST_RECORD_AT }),
-      makeAuditRecord({ record_id: "b", category: "missing_rating", action: "imputed", collection: "reviews", source: "llm", justification: "Lukewarm.", occurred_at: "2026-12-06T06:00:00Z" }),
+      makeAuditRecord({ record_id: "b", category: "missing_rating", action: "imputed", collection: "reviews", source: "llm", justification: "Lukewarm.", llm_input: "Meh.", occurred_at: "2026-12-06T06:00:00Z" }),
     ]);
     const { user, router } = renderWithProviders("/audit", { lang: "en" });
 
@@ -457,6 +488,8 @@ describe("Auditoría (spec §11)", () => {
 
     await user.click(within(second).getByRole("button", { name: "View record details" }));
     expect(within(explorerRegion).getByText("LLM justification")).toBeInTheDocument();
+    expect(within(explorerRegion).getByText("Review the LLM rated")).toBeInTheDocument();
+    expect(within(explorerRegion).getByText("Meh.")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Before" })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "After" })).toBeInTheDocument();
 

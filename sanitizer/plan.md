@@ -99,6 +99,7 @@ class AuditRecord:                      # Campos de 01 §3.4
     after: Any
     source: str                         # "rule" | "llm"
     justification: str | None
+    llm_input: str | None               # el comment que evaluó el LLM; solo si source = "llm"
     occurred_at: datetime               # se completa al publicar
 
 @dataclass(frozen=True)

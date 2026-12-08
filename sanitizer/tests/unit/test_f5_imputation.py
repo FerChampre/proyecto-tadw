@@ -51,6 +51,9 @@ def test_F5_1_rating_nulo_se_imputa() -> None:
     assert record.category is Category.MISSING_RATING and record.action is Action.IMPUTED
     assert record.field == "rating" and record.before is None and record.after == 4
     assert record.source == "llm" and record.justification == JUST
+    # El texto que evaluó el LLM, para auditar la nota en /audit.
+    assert record.llm_input == "A thoroughly engaging and well-crafted movie."
+    assert record.to_dict()["llm_input"] == record.llm_input
     assert record.record_id == record_id("reviews", str(R1), "rating", "missing_rating")
 
 
@@ -86,6 +89,8 @@ def test_F5_3_invalid_output_elimina_la_resena() -> None:
     assert record.field is None and record.after is None
     assert record.before["id"] == str(R1) and record.before["user_email"] == "ana@example.com"
     assert record.source == "rule" and record.justification is None
+    # El comentario ya está en `before`: llm_input es solo para las imputaciones.
+    assert record.llm_input is None and record.before["comment"] == r["comment"]
     assert record.record_id == record_id("reviews", str(R1), None, "missing_rating")
 
 

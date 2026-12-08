@@ -31,6 +31,7 @@ func TestParseValidLLMImputationWithMillis(t *testing.T) {
 			"after": 5,
 			"source": "llm",
 			"justification": "Elogia el guion y las actuaciones.",
+			"llm_input": "A <great> \"film\" & cast.",
 			"occurred_at": "2026-12-04T14:03:22.120Z"
 		}
 	}`)
@@ -54,6 +55,17 @@ func TestParseValidLLMImputationWithMillis(t *testing.T) {
 	}
 	if rec.Justification == nil || *rec.Justification != "Elogia el guion y las actuaciones." {
 		t.Fatalf("unexpected justification: %v", rec.Justification)
+	}
+	if rec.LLMInput == nil || *rec.LLMInput != `A <great> "film" & cast.` {
+		t.Fatalf("unexpected llm_input: %v", rec.LLMInput)
+	}
+	// Exposed as received, without HTML escaping (it is a review text).
+	rawJSON, err := rec.MarshalJSON()
+	if err != nil {
+		t.Fatalf("MarshalJSON failed: %v", err)
+	}
+	if !bytes.Contains(rawJSON, []byte(`"llm_input":"A <great> \"film\" & cast."`)) {
+		t.Fatalf("unexpected serialized llm_input: %s", rawJSON)
 	}
 	if FormatUTCMillis(rec.OccurredAt) != "2026-12-04T14:03:22.120Z" {
 		t.Fatalf("unexpected formatted occurred_at: %s", FormatUTCMillis(rec.OccurredAt))
@@ -207,8 +219,8 @@ func TestParseMissingOptionalKeysBecomeNil(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected missing optional keys to be accepted as nil, got %v", err)
 	}
-	if rec.Field != nil || rec.Before != nil || rec.After != nil || rec.Justification != nil {
-		t.Fatalf("expected field/before/after/justification to be nil, got %+v", rec)
+	if rec.Field != nil || rec.Before != nil || rec.After != nil || rec.Justification != nil || rec.LLMInput != nil {
+		t.Fatalf("expected field/before/after/justification/llm_input to be nil, got %+v", rec)
 	}
 }
 
@@ -249,8 +261,10 @@ func TestParseTimezoneOffsetConvertedToUTCAndSerialized(t *testing.T) {
 	if decoded["occurred_at"] != "2026-12-04T14:03:22.120Z" {
 		t.Fatalf("unexpected serialized occurred_at: %v", decoded["occurred_at"])
 	}
-	if _, hasJustification := decoded["justification"]; !hasJustification || decoded["justification"] != nil {
-		t.Fatalf("expected explicit justification: null, got %#v", decoded["justification"])
+	for _, key := range []string{"justification", "llm_input"} {
+		if value, exists := decoded[key]; !exists || value != nil {
+			t.Fatalf("expected explicit %s: null, got %#v", key, value)
+		}
 	}
 }
 
@@ -278,6 +292,7 @@ func TestParseRejectsPermanentErrors(t *testing.T) {
 		{"unknown source", `{"schema_version":1,"record":{"record_id":"` + validRecordUUID + `","category":"invalid_year","action":"normalized","collection":"movies","document_id":"` + validDocID + `","source":"manual","occurred_at":"2026-12-04T14:03:22Z"}}`},
 		{"llm missing justification", `{"schema_version":1,"record":{"record_id":"` + validRecordUUID + `","category":"missing_rating","action":"imputed","collection":"reviews","document_id":"` + validDocID + `","field":"rating","source":"llm","occurred_at":"2026-12-04T14:03:22Z"}}`},
 		{"llm null justification", `{"schema_version":1,"record":{"record_id":"` + validRecordUUID + `","category":"missing_rating","action":"imputed","collection":"reviews","document_id":"` + validDocID + `","field":"rating","source":"llm","justification":null,"occurred_at":"2026-12-04T14:03:22Z"}}`},
+		{"llm_input not a string", `{"schema_version":1,"record":{"record_id":"` + validRecordUUID + `","category":"missing_rating","action":"imputed","collection":"reviews","document_id":"` + validDocID + `","field":"rating","source":"llm","justification":"ok","llm_input":5,"occurred_at":"2026-12-04T14:03:22Z"}}`},
 		{"llm blank justification", `{"schema_version":1,"record":{"record_id":"` + validRecordUUID + `","category":"missing_rating","action":"imputed","collection":"reviews","document_id":"` + validDocID + `","field":"rating","source":"llm","justification":"   ","occurred_at":"2026-12-04T14:03:22Z"}}`},
 		{"occurred_at missing timezone", `{"schema_version":1,"record":{"record_id":"` + validRecordUUID + `","category":"invalid_year","action":"normalized","collection":"movies","document_id":"` + validDocID + `","source":"rule","occurred_at":"2026-12-04T14:03:22"}}`},
 		{"occurred_at invalid", `{"schema_version":1,"record":{"record_id":"` + validRecordUUID + `","category":"invalid_year","action":"normalized","collection":"movies","document_id":"` + validDocID + `","source":"rule","occurred_at":"not-a-date"}}`},

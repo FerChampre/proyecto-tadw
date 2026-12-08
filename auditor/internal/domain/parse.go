@@ -105,6 +105,13 @@ func ParseCurationChangeEvent(body []byte) (AuditRecord, error) {
 		return AuditRecord{}, fmt.Errorf("justification is required when source is llm")
 	}
 
+	// Optional: stored as received (null when missing). Only its type is checked, so a
+	// record without it is still valid.
+	llmInputPtr, err := optionalStringField(recordMap, "llm_input")
+	if err != nil {
+		return AuditRecord{}, err
+	}
+
 	occurredAtRaw, err := requiredStringField(recordMap, "occurred_at")
 	if err != nil {
 		return AuditRecord{}, err
@@ -134,6 +141,7 @@ func ParseCurationChangeEvent(body []byte) (AuditRecord, error) {
 		After:         afterVal,
 		Source:        source,
 		Justification: justificationPtr,
+		LLMInput:      llmInputPtr,
 		OccurredAt:    occurredAt,
 	}, nil
 }

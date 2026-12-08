@@ -225,6 +225,12 @@ export interface AuditRecord {
   source: AuditSource | (string & {});
   /** Obligatoria si `source` es `llm`. */
   justification: string | null;
+  /**
+   * Texto que evaluó el LLM (el `comment` de la reseña); solo si `source` es `llm`. El
+   * auditor lo manda siempre (`null` si no aplica); es opcional acá para los registros de
+   * ejemplo de los tests, capturados antes de que existiera.
+   */
+  llm_input?: string | null;
   occurred_at: string;
 }
 

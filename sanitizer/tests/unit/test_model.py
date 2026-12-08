@@ -44,8 +44,9 @@ def test_audit_record_to_dict() -> None:
     d = _record().to_dict()
     assert set(d) == {
         "record_id", "category", "action", "collection", "document_id",
-        "field", "before", "after", "source", "justification", "occurred_at",
+        "field", "before", "after", "source", "justification", "llm_input", "occurred_at",
     }  # fmt: skip
+    assert d["llm_input"] is None
     assert d["category"] == "invalid_year" and type(d["category"]) is str
     assert d["action"] == "normalized" and type(d["action"]) is str
     assert d["occurred_at"] is None
