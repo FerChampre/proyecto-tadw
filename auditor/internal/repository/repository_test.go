@@ -17,8 +17,8 @@ import (
 
 func TestAuditIndexModels(t *testing.T) {
 	models := AuditIndexModels()
-	if len(models) != 4 {
-		t.Fatalf("expected 4 indexes, got %d", len(models))
+	if len(models) != 5 {
+		t.Fatalf("expected 5 indexes, got %d", len(models))
 	}
 
 	expected := []bson.D{
@@ -26,6 +26,7 @@ func TestAuditIndexModels(t *testing.T) {
 		{{Key: "document_id", Value: 1}, {Key: "occurred_at", Value: -1}, {Key: "_id", Value: 1}},
 		{{Key: "source", Value: 1}, {Key: "occurred_at", Value: -1}, {Key: "_id", Value: 1}},
 		{{Key: "collection", Value: 1}, {Key: "occurred_at", Value: -1}, {Key: "_id", Value: 1}},
+		{{Key: "category", Value: 1}, {Key: "action", Value: 1}, {Key: "occurred_at", Value: -1}, {Key: "_id", Value: 1}},
 	}
 	for idx, want := range expected {
 		got, ok := models[idx].Keys.(bson.D)
