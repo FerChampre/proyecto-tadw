@@ -17,6 +17,13 @@ from app.messaging.review_consumer import ReviewUpdatesConsumer
 
 logger = logging.getLogger(__name__)
 
+_STATE_ORDER: dict[str, int] = {
+    "initializing": 0,
+    "curation_started": 1,
+    "curation_finished": 2,
+    "indexed": 3,
+}
+
 
 class RecommenderCoordinator:
     """Coordinates system.state, model training/loading, atomic persistence, and review updates."""
@@ -28,7 +35,7 @@ class RecommenderCoordinator:
         state_client: SystemStateClient | None = None,
         review_consumer: ReviewUpdatesConsumer | None = None,
         settle_cold_s: float = 0.5,
-        settle_warm_s: float = 1.0,
+        settle_warm_s: float = 0.5,
     ) -> None:
         self.settings = settings
         self.catalog_client = catalog_client or CatalogClient(
@@ -102,8 +109,9 @@ class RecommenderCoordinator:
                 return
             self._seen_message_ids.add(message_id)
 
-        # Never regress once 'indexed' is reached (02-maquina-de-estados.md §3).
-        if self.state == "indexed":
+        # Strictly monotonic transitions: never regress (e.g. curation_finished -> curation_started
+        # or indexed -> anything earlier) per 02-maquina-de-estados.md §3.
+        if _STATE_ORDER.get(new_state, -1) < _STATE_ORDER.get(self.state, 0):
             return
 
         if new_state == "indexed":
@@ -228,10 +236,17 @@ class RecommenderCoordinator:
                         extra={"error": str(exc)},
                     )
             if self.engine is None:
-                data_dir = self._resolve_local_data_dir()
-                dataset = await asyncio.to_thread(load_local_dataset, data_dir)
-                engine = await asyncio.to_thread(HybridRecommender.fit, dataset, self.settings)
-                await asyncio.to_thread(save_model, engine, self.settings.model_dir)
-                self.engine = engine
+                try:
+                    data_dir = self._resolve_local_data_dir()
+                    dataset = await asyncio.to_thread(load_local_dataset, data_dir)
+                    engine = await asyncio.to_thread(HybridRecommender.fit, dataset, self.settings)
+                    await asyncio.to_thread(save_model, engine, self.settings.model_dir)
+                    self.engine = engine
+                except Exception as exc:
+                    logger.error(
+                        "Failed to build model in LOCAL_DEV_MODE",
+                        extra={"error": str(exc)},
+                    )
+                    return
             self.state = "indexed"
             logger.info("Recommender ready in LOCAL_DEV_MODE")

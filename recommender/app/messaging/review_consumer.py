@@ -5,20 +5,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from pathlib import Path
 from typing import Callable
 
 import aio_pika
 
-from app.data.validation import is_valid_user_id, parse_timestamp
+from app.data.validation import OBJECT_ID_RE, is_valid_user_id, parse_timestamp
 from app.engine.hybrid import HybridRecommender
 from app.engine.storage import append_online_review
 
 logger = logging.getLogger(__name__)
 
 REVIEW_UPDATES_QUEUE = "recommender.review-updates"
-OBJECT_ID_RE = re.compile(r"^[0-9a-f]{24}$")
 
 
 def parse_review_stored_message(raw_body: bytes) -> tuple[str, str, int, float | None]:
@@ -95,11 +93,15 @@ class ReviewUpdatesConsumer:
                     async for message in queue_iter:
                         if stop_event.is_set():
                             break
+                        # Wait in-process without nack(requeue=True) so quorum x-delivery-limit=5
+                        # never dead-letters valid messages while engine initializes.
                         engine = self.engine_provider()
-                        if engine is None:
-                            await message.nack(requeue=True)
-                            await asyncio.sleep(0.5)
-                            continue
+                        while engine is None and not stop_event.is_set():
+                            await asyncio.sleep(0.25)
+                            engine = self.engine_provider()
+                        if stop_event.is_set() or engine is None:
+                            break
+
                         try:
                             user_id, movie_id, rating, ts = parse_review_stored_message(message.body)
                         except ValueError as exc:
@@ -110,21 +112,24 @@ class ReviewUpdatesConsumer:
                             await message.reject(requeue=False)
                             continue
 
-                        updated = engine.apply_review(
-                            user_id=user_id,
-                            movie_id=movie_id,
-                            rating=rating,
-                            timestamp=ts,
+                        def _persist_delta() -> None:
+                            if self.model_dir is not None:
+                                append_online_review(
+                                    self.model_dir,
+                                    user_id,
+                                    movie_id,
+                                    rating,
+                                    ts,
+                                )
+
+                        updated = await asyncio.to_thread(
+                            engine.apply_review,
+                            user_id,
+                            movie_id,
+                            rating,
+                            ts,
+                            _persist_delta if self.model_dir is not None else None,
                         )
-                        if updated and self.model_dir is not None:
-                            await asyncio.to_thread(
-                                append_online_review,
-                                self.model_dir,
-                                user_id,
-                                movie_id,
-                                rating,
-                                ts,
-                            )
                         await message.ack()
                         logger.debug(
                             "Processed review.stored message",
@@ -144,4 +149,7 @@ class ReviewUpdatesConsumer:
                 backoff = min(self.max_backoff_s, backoff * 2.0)
             finally:
                 if connection is not None and not connection.is_closed:
-                    await connection.close()
+                    try:
+                        await connection.close()
+                    except Exception:
+                        pass

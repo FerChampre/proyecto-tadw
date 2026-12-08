@@ -84,6 +84,7 @@ class ALSModel:
     P: np.ndarray         # (N_u, k) float32
     Q: np.ndarray         # (N_i, k) float32
     reg_latent: float = 0.08
+    reg_bias: float = 0.15
     bias_damping: float = 5.0
     latent_damping: float = 1.0
 
@@ -206,6 +207,7 @@ class ALSModel:
             P=P.astype(np.float32),
             Q=Q.astype(np.float32),
             reg_latent=reg_latent,
+            reg_bias=reg_bias,
             bias_damping=bias_damping,
             latent_damping=latent_damping,
         )
@@ -240,7 +242,7 @@ class ALSModel:
 
         for _ in range(n_micro_iters):
             dots = q_u @ pu_u
-            bu_u = float(np.sum(base_err - dots) / (deg + self.bias_damping))
+            bu_u = float(np.sum(base_err - dots) / (deg * (1.0 + self.reg_bias) + self.bias_damping))
             rhs = q_u.T @ (base_err - bu_u)
             pu_u = np.linalg.solve(gram, rhs)
 

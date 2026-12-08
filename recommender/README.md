@@ -13,7 +13,8 @@ Motor de recomendaciones híbrido de baja latencia (`< 100 ms`) para **DCIC-Flix
 
 ```text
 recommender/
-├── Dockerfile                    # Imagen python:3.12-slim (sin gcc), puerto 8000 y HEALTHCHECK HTTP
+├── Dockerfile                    # Imagen python:3.12-slim (sin gcc, usuario no-root appuser uid 10001), puerto 8000 y HEALTHCHECK HTTP
+├── pyproject.toml                # Configuración de pytest (pythonpath, asyncio_mode=auto)
 ├── requirements.txt              # Dependencias de producción (FastAPI, Uvicorn, httpx, aio-pika, NumPy, SciPy, scikit-learn)
 ├── requirements-dev.txt          # Dependencias de desarrollo/test (pytest, pytest-asyncio)
 ├── .dockerignore                 # Excluye .venv, __pycache__, tests/ y benchmark.py de la imagen final
@@ -25,7 +26,7 @@ recommender/
 │   ├── config.py                 # Settings cargados desde variables de entorno (UPPER_SNAKE_CASE)
 │   ├── logging_config.py         # Formateador JSON a stdout (campos ts, level, service, msg)
 │   ├── api/
-│   │   ├── routes.py             # Endpoints GET /health, /v1/users/{user_id}/recommendations y /v1/movies/{movie_id}/similar
+│   │   ├── routes.py             # Endpoints GET /health, /v1/users/{user_id}/recommendations, /v1/movies/{movie_id}/similar y /v1/search
 │   │   ├── schemas.py            # Modelos Pydantic de respuesta
 │   │   └── errors.py             # Manejo unificado de errores {"error": {"code", "message", "details"}} (convierte 422 -> 400)
 │   ├── data/
@@ -34,10 +35,10 @@ recommender/
 │   │   └── local_loader.py       # Loader local desde .ndjson o .json.gz para LOCAL_DEV_MODE=true y benchmark
 │   ├── engine/
 │   │   ├── baseline.py           # Rating ponderado de IMDb (WR) normalizado y ranking popular_fallback
-│   │   ├── content_model.py      # Metadata soup + TF-IDF ponderado multi-campo + Top-50 por lotes + re-ranking IMDb
+│   │   ├── content_model.py      # TF-IDF multi-campo Top-50 + SearchIndex CSC (búsqueda híbrida y filtros estructurados)
 │   │   ├── collaborative_model.py# ALS explícito regularizado con sesgos (NumPy + SciPy), inferencia vectorizada y fold-in
-│   │   ├── hybrid.py             # Orquestador thread-safe en memoria (recomendaciones, similares, umbral cold start, apply_review)
-│   │   └── storage.py            # Guardado atómico (*.tmp + fsync + os.replace), carga rápida y replay de online_reviews.ndjson
+│   │   ├── hybrid.py             # Orquestador thread-safe en memoria (Top-50 por usuario O(1), similares, búsqueda y apply_review)
+│   │   └── storage.py            # Guardado atómico v2 (*.tmp + fsync + os.replace), carga rápida y replay de online_reviews.ndjson
 │   └── messaging/
 │       ├── state_machine.py      # Máquina de estados (Cold Start, Warm Start, LOCAL_DEV_MODE)
 │       ├── rabbitmq.py           # Suscriptor al stream system.state (offset=first) y publicador de "indexed" con confirms
@@ -59,9 +60,27 @@ recommender/
    - Almacena en RAM y disco únicamente el **Top-50** por película (`int32` + `float32`). En runtime responde en O(1).
 2. **"Recomendadas para vos" (`GET /v1/users/{user_id}/recommendations?limit=`):**
    - **ALS explícito regularizado con sesgos (`r_hat = mu + bu + bi + pu @ qi`)** entrenado estrictamente sobre los ratings observados (`1..5`), usando NumPy + SciPy.
-   - La predicción sobre todo el catálogo se resuelve con un único producto matricial BLAS (`mu + bu[u] + bi + Q @ pu[u]`) combinado con el baseline de IMDb y excluyendo las películas ya calificadas por el usuario.
+   - Al terminar el entrenamiento (o al cargar el modelo en *Warm Start*), se precomputa el **Top-50** personalizado por usuario elegible mediante producto matricial BLAS por lotes (`mu + bu + bi + P @ Q.T`) combinado con el baseline de IMDb (`85/15`) y excluyendo películas ya calificadas. En runtime responde en **O(1)** directo desde caché sin multiplicar matrices contra el catálogo.
    - **Cold start de usuario:** si el usuario tiene menos de `MIN_USER_RATINGS` reseñas (por defecto `5`), responde `strategy: "popular_fallback"` usando el orden de rating ponderado de IMDb (siempre excluyendo sus películas vistas).
-   - **Actualización incremental (`review.stored`):** al persistirse una nueva reseña en `catalog-api`, `recommender` actualiza de forma idempotente (por `date`) el historial del usuario, persiste la actualización en `online_reviews.ndjson` para mantener la exclusión y el *fold-in* tras un *Warm Start*, y recalcula su vector `(bu_u, pu_u)` en `< 1 ms`.
+   - **Actualización incremental (`review.stored`):** al persistirse una nueva reseña en `catalog-api`, `recommender` persiste el delta en `online_reviews.ndjson` antes de confirmar en RAM y hacer `ACK`, actualiza de forma idempotente (por `date`) el historial del usuario, recalcula su vector `(bu_u, pu_u)` con *fold-in* analítico y refresca su Top-50 en caché en `~0.6–1.2 ms`.
+3. **Búsqueda en memoria para `chatbot` (`GET /v1/search?q=&genre=&year_from=&year_to=&limit=`):**
+   - Usa `SearchIndex` (matriz **CSC** TF-IDF L2-normalizada de hasta 50.000 términos sobre título, géneros, directores, reparto, guionistas y sinopsis, persistida en el artefacto `v2` sin `pickle`).
+   - Filtra *stopwords* inglesas en queries de lenguaje natural (preservando títulos compuestos solo de *stopwords* como `"Up"` o `"It"`), aplica máscaras por género (catálogo cerrado de 25 géneros) y rango de años (`1870..2100`), y combina relevancia textual (`85 %`) + IMDb WR (`15 %`).
+
+---
+
+## Métricas reales medidas (`benchmark.py` sobre `19.842` películas y `58.101` reseñas)
+
+| Métrica | Resultado medido | Objetivo |
+| :--- | :--- | :--- |
+| **RMSE (split 80/20 ALS)** | **`0.8242`** *(baseline media global: `0.8829`)* | `< 1.0` |
+| **Cold Start total** | **`23.45 s`** *(carga `2.04 s` + fit `21.06 s` + save `0.35 s`)* | Solo primer arranque |
+| **Warm Start (carga + cache Top-50)** | **`1.51 s`** *(artefacto `v2`: `18.75 MB`)* | Pocos segundos |
+| **RAM (RSS)** | **`259.3 MB`** en régimen · **`638.8 MB`** pico | — |
+| **Latencia `/v1/users/{id}/recommendations`** | p50: `2.40 ms` · p95: `3.53 ms` · p99: **`4.10 ms`** | `< 100 ms` |
+| **Latencia `/v1/movies/{id}/similar`** | p50: `2.69 ms` · p95: `3.74 ms` · p99: **`4.05 ms`** | `< 100 ms` |
+| **Latencia `/v1/search`** | p50: `2.69 ms` · p95: `3.86 ms` · p99: **`5.88 ms`** | `< 50 ms` |
+| **Latencia *fold-in* (`review.stored`)** | p50: `0.63 ms` · p95: **`1.23 ms`** | `< 5 ms` |
 
 ---
 
@@ -91,6 +110,7 @@ $env:MODEL_DIR=".\.local_model"
 - Recomendadas para un usuario con historial: `http://127.0.0.1:8000/v1/users/usr_0001/recommendations?limit=10`
 - Fallback para usuario sin historial: `http://127.0.0.1:8000/v1/users/usr_9999/recommendations?limit=5`
 - Películas similares: `http://127.0.0.1:8000/v1/movies/573a13a4f29313caabd10527/similar?limit=10`
+- Búsqueda híbrida: `http://127.0.0.1:8000/v1/search?q=space+dream&genre=Sci-Fi&limit=8`
 
 ### Tests y benchmark
 ```cmd

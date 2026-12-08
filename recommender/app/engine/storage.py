@@ -113,6 +113,7 @@ def save_model(model: HybridRecommender, model_dir: Path) -> None:
         "als": {
             "mu": model.als.mu,
             "reg_latent": model.als.reg_latent,
+            "reg_bias": model.als.reg_bias,
             "bias_damping": model.als.bias_damping,
             "latent_damping": model.als.latent_damping,
         },
@@ -234,6 +235,7 @@ def load_model(
             P=data["P"],
             Q=data["Q"],
             reg_latent=float(als_meta["reg_latent"]),
+            reg_bias=float(als_meta.get("reg_bias", 0.15)),
             bias_damping=float(als_meta["bias_damping"]),
             latent_damping=float(als_meta["latent_damping"]),
         )

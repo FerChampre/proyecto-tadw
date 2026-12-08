@@ -116,7 +116,10 @@ class SystemStateClient:
                 backoff = min(self.max_backoff_s, backoff * 2.0)
             finally:
                 if connection is not None and not connection.is_closed:
-                    await connection.close()
+                    try:
+                        await connection.close()
+                    except Exception:
+                        pass
 
     async def publish_indexed_with_retry(self, stop_event: asyncio.Event) -> None:
         """Publish state='indexed' to system.state using publisher confirms."""
@@ -155,4 +158,7 @@ class SystemStateClient:
                 backoff = min(self.max_backoff_s, backoff * 2.0)
             finally:
                 if connection is not None and not connection.is_closed:
-                    await connection.close()
+                    try:
+                        await connection.close()
+                    except Exception:
+                        pass

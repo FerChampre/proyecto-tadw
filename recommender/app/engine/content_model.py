@@ -7,8 +7,8 @@ import re
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.sparse import csr_matrix, hstack
-from sklearn.feature_extraction.text import TfidfVectorizer
+from scipy.sparse import csc_matrix, csr_matrix, hstack
+from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
 from sklearn.preprocessing import normalize
 
 from app.data.validation import MovieRecord
@@ -82,7 +82,7 @@ class SearchIndex:
     data: np.ndarray           # shape (nnz,), float32
     movie_years: np.ndarray    # shape (N,), int32 (0 = unknown)
     movie_genres: list[tuple[str, ...]]
-    matrix: csr_matrix = field(init=False, repr=False)
+    matrix: csc_matrix = field(init=False, repr=False)
     _genre_masks: dict[str, np.ndarray] = field(init=False, repr=False, default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -92,7 +92,7 @@ class SearchIndex:
             (self.data, self.indices, self.indptr),
             shape=(n_movies, n_terms),
             dtype=np.float32,
-        )
+        ).tocsc()
 
     @classmethod
     def empty(cls, n_movies: int = 0) -> "SearchIndex":
@@ -226,8 +226,12 @@ class SearchIndex:
         if self.matrix.shape[1] == 0:
             return []
 
+        raw_tokens = _QUERY_TOKEN_RE.findall(q_clean)
+        non_stop = [tok for tok in raw_tokens if tok not in ENGLISH_STOP_WORDS]
+        active_tokens = non_stop if non_stop else raw_tokens
+
         counts: dict[int, int] = {}
-        for tok in _QUERY_TOKEN_RE.findall(q_clean):
+        for tok in active_tokens:
             col = self.vocabulary.get(tok)
             if col is not None:
                 counts[col] = counts.get(col, 0) + 1
