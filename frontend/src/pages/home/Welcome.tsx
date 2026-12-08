@@ -31,17 +31,16 @@ export function Welcome({ mosaicEnabled }: WelcomeProps) {
   // La misma consulta que la grilla (primera página, sin filtros): un solo pedido.
   const movies = useMovies(DEFAULT_CATALOG_PARAMS, { enabled: mosaicEnabled });
   const posters = (movies.data?.items ?? [])
-    .map((movie) => movie.poster)
-    .filter((poster): poster is string => typeof poster === "string" && poster.trim() !== "")
+    .filter((movie): movie is typeof movie & { poster: string } => typeof movie.poster === "string" && movie.poster.trim() !== "")
     .slice(0, MOSAIC_COUNT);
 
   return (
     <>
       <div aria-hidden="true" data-testid="welcome-mosaic" className="absolute inset-0 -z-10 grid grid-cols-4 gap-2 opacity-25 sm:grid-cols-6 lg:grid-cols-8">
-        {posters.map((poster) => (
+        {posters.map((movie) => (
           <img
-            key={poster}
-            src={poster}
+            key={movie.id}
+            src={movie.poster}
             alt=""
             loading="lazy"
             decoding="async"

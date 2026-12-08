@@ -21,7 +21,7 @@ export const chatDrawerMessages = defineMessages({
   suggestionsLabel: { en: "Suggested prompts", es: "Sugerencias para empezar" },
   suggestion1: {
     en: "Recommend 90s sci-fi with a plot twist",
-    es: "Recomiéndame ciencia ficción de los 90 con un giro inesperado",
+    es: "Recomendame ciencia ficción de los 90 con un giro inesperado",
   },
   suggestion2: {
     en: "What do Inception and Interstellar have in common?",
@@ -29,7 +29,7 @@ export const chatDrawerMessages = defineMessages({
   },
   suggestion3Personal: {
     en: "Recommend something for my taste",
-    es: "Recomiéndame algo según mis gustos",
+    es: "Recomendame algo según mis gustos",
   },
   suggestion3Generic: {
     en: "Great thrillers with strong suspense",

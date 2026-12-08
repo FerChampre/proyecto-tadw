@@ -22,6 +22,7 @@ interface ChatTurn {
 }
 
 interface FailedTurn {
+  turnId: number;
   message: string;
   history: ChatHistoryItem[];
   errorCode: string;
@@ -29,9 +30,11 @@ interface FailedTurn {
 
 const MAX_INPUT_CHARS = 1000;
 const MAX_HISTORY_TO_SEND = 12;
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
- * Panel lateral derecho del asistente cinéfilo (Opción A).
+ * Panel lateral derecho del asistente cinéfilo.
  *
  * Se monta de forma persistente dentro de `Layout` para conservar el hilo mientras el usuario
  * navega a la ficha de una película recomendada, y usa los tokens `proyector` reservados a IA.
@@ -45,10 +48,13 @@ export function ChatDrawer() {
   const canChat = features.recommendations;
 
   const titleId = useId();
+  const drawerRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const nextTurnId = useRef(1);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [draft, setDraft] = useState("");
@@ -58,16 +64,62 @@ export function ChatDrawer() {
   useEffect(() => {
     if (!chatOpen) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") closeChat();
+      if (event.key === "Escape") {
+        closeChat();
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const drawer = drawerRef.current;
+      if (!drawer) return;
+      const focusables = Array.from(drawer.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.getAttribute("aria-hidden") !== "true",
+      );
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) return;
+
+      const active = document.activeElement;
+      if (!drawer.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [chatOpen, closeChat]);
 
   useEffect(() => {
-    if (!chatOpen) return;
-    const raf = requestAnimationFrame(() => inputRef.current?.focus());
-    return () => cancelAnimationFrame(raf);
+    if (chatOpen) {
+      if (!wasOpenRef.current) {
+        previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        wasOpenRef.current = true;
+      }
+      const raf = requestAnimationFrame(() => {
+        if (inputRef.current && !inputRef.current.disabled) {
+          inputRef.current.focus();
+          return;
+        }
+        drawerRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)?.focus();
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev?.isConnected) prev.focus();
+    }
   }, [chatOpen]);
 
   useEffect(() => {
@@ -82,14 +134,24 @@ export function ChatDrawer() {
       const clean = rawText.trim();
       if (!clean || !canChat || sending) return;
 
+      const failedTurnId = appendUser ? (failed?.turnId ?? null) : null;
       const historyToSend: ChatHistoryItem[] =
         explicitHistory ??
-        turns.slice(-MAX_HISTORY_TO_SEND).map((item) => ({ role: item.role, content: item.content }));
+        turns
+          .filter((item) => item.id !== failedTurnId)
+          .slice(-MAX_HISTORY_TO_SEND)
+          .map((item) => ({ role: item.role, content: item.content }));
 
+      let userTurnId: number;
       if (appendUser) {
-        const id = nextTurnId.current++;
-        setTurns((prev) => [...prev, { id, role: "user", content: clean, movies: [] }]);
+        userTurnId = nextTurnId.current++;
+        setTurns((prev) => [
+          ...prev.filter((item) => item.id !== failedTurnId),
+          { id: userTurnId, role: "user", content: clean, movies: [] },
+        ]);
         setDraft("");
+      } else {
+        userTurnId = failed?.turnId ?? -1;
       }
       setFailed(null);
       setSending(true);
@@ -117,7 +179,7 @@ export function ChatDrawer() {
         if (controller.signal.aborted) return;
         const code = isApiError(err) ? err.code : "dependency_unavailable";
         if (code === "not_ready") recheck();
-        setFailed({ message: clean, history: historyToSend, errorCode: code });
+        setFailed({ turnId: userTurnId, message: clean, history: historyToSend, errorCode: code });
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
@@ -125,7 +187,7 @@ export function ChatDrawer() {
         }
       }
     },
-    [canChat, getLang, recheck, sending, turns, userId],
+    [canChat, failed, getLang, recheck, sending, turns, userId],
   );
 
   const handleSubmit = (event: FormEvent) => {
@@ -169,7 +231,9 @@ export function ChatDrawer() {
       />
       <aside
         id="chat-drawer"
+        ref={drawerRef}
         role="dialog"
+        aria-modal="true"
         aria-labelledby={titleId}
         className="fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-linea bg-butaca sm:w-[26rem]"
       >

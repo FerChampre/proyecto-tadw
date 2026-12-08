@@ -118,7 +118,7 @@ export function MovieInfo({ movie, pending = false, onRate }: MovieInfoProps) {
                 <ul className="flex flex-wrap gap-2">
                   {genres.map((genre) => (
                     <li key={genre}>
-                      {/* El valor va en la URL; el `Link` agrega el idioma (L6). La etiqueta sale de la lista de géneros (§3.5). */}
+                      {/* El valor va en la URL; la etiqueta sale de la lista de géneros (§3.5). */}
                       <Link
                         to={`/${catalogSearch({ q: "", genre, page: 1 })}`}
                         className="inline-flex items-center rounded-full bg-butaca-2 px-3 py-1 text-sm font-medium text-pantalla transition-colors hover:bg-linea"

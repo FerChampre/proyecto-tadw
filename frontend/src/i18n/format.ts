@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { formatCount, formatDateTime, formatQuantity, formatRating, formatReleased, formatReviewDate, formatRuntime } from "../lib/format";
+import { formatCount, formatDateTime, formatRating, formatReleased, formatReviewDate, formatRuntime } from "../lib/format";
 import { LOCALES, type Lang } from "./lang";
 import { useLang } from "./LangProvider";
 
@@ -15,7 +15,6 @@ export function createFormat(lang: Lang) {
     formatRuntime: (minutes: number | null | undefined) => formatRuntime(minutes, lang),
     formatRating: (rating: number | null | undefined) => formatRating(rating, locale),
     formatCount: (value: number | null | undefined) => formatCount(value, locale),
-    formatQuantity: (count: number, singular: string, plural: string) => formatQuantity(count, singular, plural, locale),
   };
 }
 

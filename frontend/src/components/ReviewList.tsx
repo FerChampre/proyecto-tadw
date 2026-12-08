@@ -10,8 +10,6 @@ export interface ReviewListProps {
   reviews: PublicReview[];
   /** Texto si no hay reseñas (por ejemplo, "Todavía no hay reseñas de esta película."). */
   emptyText?: ReactNode;
-  /** Encabezado de cada reseña en lugar del autor (en `/users/:userId`, el título de la película). */
-  renderTitle?: (review: PublicReview) => ReactNode;
   /** Mientras carga la página siguiente: la lista actual se ve atenuada. */
   dimmed?: boolean;
   /** Nombre accesible de la lista. */
@@ -19,7 +17,7 @@ export interface ReviewListProps {
 }
 
 /** Lista de reseñas, o un estado vacío. */
-export function ReviewList({ reviews, emptyText, renderTitle, dimmed = false, label }: ReviewListProps) {
+export function ReviewList({ reviews, emptyText, dimmed = false, label }: ReviewListProps) {
   const t = useMessages(reviewListMessages);
   if (reviews.length === 0) {
     return <EmptyState title={emptyText ?? t.empty} />;
@@ -28,7 +26,7 @@ export function ReviewList({ reviews, emptyText, renderTitle, dimmed = false, la
     <ul aria-label={label} aria-busy={dimmed || undefined} className={`flex flex-col gap-3 transition-opacity duration-200 ${dimmed ? "opacity-50" : ""}`}>
       {reviews.map((review) => (
         <li key={review.id}>
-          <ReviewItem review={review} title={renderTitle?.(review)} />
+          <ReviewItem review={review} />
         </li>
       ))}
     </ul>
