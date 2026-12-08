@@ -20,7 +20,7 @@ class LlmAdapterError(Exception):
 
 
 class _Unavailable(Exception):
-    """El adaptador respondió 503: se reintenta."""
+    """El adaptador respondió 503: se reintenta cada `LLM_ADAPTER_RETRY_S`."""
 
 
 def _is_transient(exc: BaseException) -> bool:
@@ -31,6 +31,7 @@ def _is_transient(exc: BaseException) -> bool:
 class LlmClient:
     def __init__(self, config: Config, *, sleep: Callable[[float], None] = time.sleep) -> None:
         self._max_backoff_s = config.retry_max_backoff_s
+        self._unavailable_wait_s = config.llm_adapter_retry_s
         self._sleep = sleep
         self._http = httpx.Client(
             base_url=config.llm_adapter_url, timeout=config.llm_adapter_timeout_s
@@ -39,8 +40,10 @@ class LlmClient:
     def infer(self, items: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
         """Pide la nota de cada `(id_hex, texto)`; devuelve los ítems de la respuesta sin validar.
 
-        Reintenta sin límite ante timeout, error de red o 503. Otro status lanza
-        `LlmAdapterError`.
+        Ante un 503 reenvía el mismo lote cada `LLM_ADAPTER_RETRY_S` (5 s), sin límite: el
+        lote no avanza ni se descarta hasta que el adaptador lo resuelva. Ante un timeout o
+        un error de red también reintenta sin límite, con backoff exponencial con tope.
+        Otro status lanza `LlmAdapterError`.
         """
         body = {"items": [{"id": id_, "text": text} for id_, text in items]}
         return retry_forever(
@@ -49,7 +52,12 @@ class LlmClient:
             what="llm-adapter",
             max_backoff_s=self._max_backoff_s,
             sleep=self._sleep,
+            fixed_wait_s=self._fixed_wait_s,
         )
+
+    def _fixed_wait_s(self, exc: BaseException) -> float | None:
+        """Espera fija para un 503; `None` (backoff) para timeouts y errores de red."""
+        return self._unavailable_wait_s if isinstance(exc, _Unavailable) else None
 
     def _post(self, body: dict[str, Any]) -> list[dict[str, Any]]:
         response = self._http.post(PATH, json=body)

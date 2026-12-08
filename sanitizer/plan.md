@@ -210,7 +210,7 @@ Sigue las reglas de JSON de 03 §3 y 04 §5.3, con un `json.JSONEncoder` propio:
 
 - `httpx.Client(base_url=LLM_ADAPTER_URL, timeout=LLM_ADAPTER_TIMEOUT_S)`.
 - **Lotes secuenciales** de `LLM_BATCH_SIZE` reseñas (el máximo lo fija la misma variable en el adaptador): son unas 107 llamadas. Con un LLM local, las llamadas en paralelo no aceleran porque el modelo las procesa de a una. Con una API externa sí ayudarían, y se agregaría una variable de concurrencia, pero la spec no lo pide.
-- **Reintento sin límite** (backoff, `warn`) ante timeout, error de red o `503`. Ante cualquier otro status: excepción y C7.
+- **Reintento sin límite del mismo lote** (`warn` en cada uno) ante `503`, timeout o error de red. Ante un `503` la espera es fija, de `LLM_ADAPTER_RETRY_S` (5 s, spec A17); ante un timeout o un error de red, backoff (§5.7). Ante cualquier otro status: excepción y C7.
 - **Validación de la respuesta** (spec F5, en `f5_imputation.to_changes`, código puro):
   - Imputar solo si `type(rating) is int`, `1 <= rating <= 5` y `justification` es un string no vacío.
   - Eliminar la reseña si falta en la respuesta, si trae `error` o si no cumple lo anterior.
@@ -218,7 +218,7 @@ Sigue las reglas de JSON de 03 §3 y 04 §5.3, con un `json.JSONEncoder` propio:
 
 ### 5.7 Reintentos (`retry.py`)
 
-Un helper de unas 20 líneas, sin dependencias: `retry_forever(fn, is_transient, log)`. Espera 1 s, 2 s, 4 s… con tope `RETRY_MAX_BACKOFF_S` (03 §6) y reintenta mientras `is_transient(exc)`. Para Mongo son transitorias `ConnectionFailure` (incluye `AutoReconnect`) y `ServerSelectionTimeoutError`. Cualquier otra excepción sube y termina en C7.
+Un helper de unas 20 líneas, sin dependencias: `retry_forever(fn, is_transient, log)`. Espera 1 s, 2 s, 4 s… con tope `RETRY_MAX_BACKOFF_S` (03 §6) y reintenta mientras `is_transient(exc)`. Con `fixed_wait_s(exc)` opcional, una excepción puede pedir una espera fija: se usa esa, sin tope, y el backoff no avanza. El cliente de `llm-adapter` la usa para el `503` (§5.6). Para Mongo son transitorias `ConnectionFailure` (incluye `AutoReconnect`) y `ServerSelectionTimeoutError`. Cualquier otra excepción sube y termina en C7.
 
 ### 5.8 Detalles por fase
 
@@ -250,6 +250,7 @@ Un helper de unas 20 líneas, sin dependencias: `retry_forever(fn, is_transient,
 | `RABBITMQ_TIMEOUT_S` | `10` | Timeout de conexión de `pika`. |
 | `LLM_ADAPTER_URL` | `http://llm-adapter:8000` | |
 | `LLM_ADAPTER_TIMEOUT_S` | `90` | Timeout de `httpx`. |
+| `LLM_ADAPTER_RETRY_S` | `5` | Espera fija entre reintentos ante un `503` de `llm-adapter` (spec A17). Número mayor que 0. |
 | `RETRY_MAX_BACKOFF_S` | `30` | Tope del backoff. |
 | `LLM_BATCH_SIZE` | `20` | Entero mayor o igual que 1. Se define una sola vez en el compose (ancla `x-llm-batch`) y la comparte `llm-adapter`, que la usa como máximo por pedido. |
 

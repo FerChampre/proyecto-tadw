@@ -111,3 +111,95 @@ def test_loguea_warning_con_what_intento_y_espera(caplog: pytest.LogCaptureFixtu
     assert [r.what for r in records] == ["mongo.snapshot"] * 2  # type: ignore[attr-defined]
     assert [r.attempt for r in records] == [1, 2]  # type: ignore[attr-defined]
     assert [r.wait_s for r in records] == [1, 2]  # type: ignore[attr-defined]
+
+
+# --- Espera fija (503 de llm-adapter) ------------------------------------------
+
+
+class Unavailable(Exception):
+    pass
+
+
+def _is_transient_or_unavailable(exc: BaseException) -> bool:
+    return isinstance(exc, Transient | Unavailable)
+
+
+def _fixed_for_unavailable(exc: BaseException) -> float | None:
+    return 5 if isinstance(exc, Unavailable) else None
+
+
+def _raising(*errors: Exception):
+    """Función que lanza `errors` en orden y después devuelve "ok"."""
+    pending = list(errors)
+
+    def fn() -> str:
+        if pending:
+            raise pending.pop(0)
+        return "ok"
+
+    return fn
+
+
+def test_espera_fija_sin_crecer_ni_tope() -> None:
+    sleeps: list[float] = []
+    fn = _raising(*(Unavailable() for _ in range(6)))
+
+    result = retry_forever(
+        fn,
+        is_transient=_is_transient_or_unavailable,
+        what="x",
+        max_backoff_s=1,  # el tope del backoff no aplica a la espera fija
+        sleep=sleeps.append,
+        fixed_wait_s=_fixed_for_unavailable,
+    )
+
+    assert result == "ok"
+    assert sleeps == [5] * 6
+
+
+def test_la_espera_fija_no_hace_avanzar_el_backoff() -> None:
+    sleeps: list[float] = []
+    fn = _raising(Transient(), Unavailable(), Unavailable(), Transient(), Transient())
+
+    retry_forever(
+        fn,
+        is_transient=_is_transient_or_unavailable,
+        what="x",
+        max_backoff_s=30,
+        sleep=sleeps.append,
+        fixed_wait_s=_fixed_for_unavailable,
+    )
+
+    assert sleeps == [1, 5, 5, 2, 4]
+
+
+def test_la_espera_fija_loguea_warning_con_la_espera(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        retry_forever(
+            _raising(Unavailable(), Unavailable()),
+            is_transient=_is_transient_or_unavailable,
+            what="llm-adapter",
+            max_backoff_s=30,
+            sleep=lambda _s: None,
+            fixed_wait_s=_fixed_for_unavailable,
+        )
+
+    records = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.attempt for r in records] == [1, 2]  # type: ignore[attr-defined]
+    assert [r.wait_s for r in records] == [5, 5]  # type: ignore[attr-defined]
+
+
+def test_una_no_transitoria_se_propaga_aunque_haya_espera_fija() -> None:
+    sleeps: list[float] = []
+
+    with pytest.raises(ValueError, match="bug"):
+        retry_forever(
+            _raising(Unavailable(), ValueError("bug")),
+            is_transient=_is_transient_or_unavailable,
+            what="x",
+            max_backoff_s=30,
+            sleep=sleeps.append,
+            fixed_wait_s=_fixed_for_unavailable,
+        )
+
+    assert sleeps == [5]

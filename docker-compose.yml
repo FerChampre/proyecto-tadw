@@ -155,6 +155,9 @@ services:
       LLM_ADAPTER_URL: http://llm-adapter:8000
       # Mayor que LLM_TIMEOUT_S del adaptador, para que su 503 llegue antes.
       LLM_ADAPTER_TIMEOUT_S: "90"
+      # Ante un 503 del adaptador (ningún modelo disponible), el mismo lote se reenvía
+      # cada tantos segundos, sin límite: no avanza ni se descarta. Igual a su Retry-After.
+      LLM_ADAPTER_RETRY_S: "5"
     depends_on:
       mongo:
         condition: service_healthy

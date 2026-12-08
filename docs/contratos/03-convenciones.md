@@ -81,10 +81,13 @@ Todas las respuestas de error usan el mismo formato:
 | `<SERVICIO>_URL` | `CATALOG_API_URL=http://catalog-api:8000` |
 | `<DEPENDENCIA>_TIMEOUT_S` | `LLM_TIMEOUT_S=60` |
 | `RETRY_MAX_BACKOFF_S` | `30` |
+| `LLM_ADAPTER_RETRY_S` | `5` (solo `sanitizer`, §6) |
 
 ## 6. Timeouts y reintentos
 
 Decidido en la máquina de estados (V2): no hay estado de error. Toda llamada a una dependencia (Mongo, RabbitMQ, el LLM u otro servicio) tiene **timeout**, y si falla se **reintenta dentro del proceso con backoff exponencial con tope** (1 s, 2 s, 4 s… hasta `RETRY_MAX_BACKOFF_S`). Un servicio **no se cae a propósito** porque una dependencia no está lista; `restart: on-failure` queda solo para errores inesperados.
+
+**Excepción: el `503` de `llm-adapter` al `sanitizer`.** Ese `503` dice que ningún modelo está disponible para resolver el lote. El `sanitizer` reenvía el mismo lote con una **espera fija** de `LLM_ADAPTER_RETRY_S` (5 s, igual al `Retry-After` del adaptador), sin límite de intentos: el lote no avanza ni se descarta hasta que el adaptador lo resuelva ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3, regla 8). Los timeouts y errores de red hacia `llm-adapter` siguen la regla general.
 
 ## 7. Logs
 

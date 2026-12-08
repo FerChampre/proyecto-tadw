@@ -36,7 +36,7 @@ El `sanitizer` es un worker sin HTTP que corre una vez por arranque del sistema.
 | RabbitMQ | Publica en el stream `system.state` (exchange por defecto) y en el exchange `curation` con routing key `curation.change_applied`. Siempre con *publisher confirms*. No declara topología (04 §2). |
 | `llm-adapter` | `POST /v1/rating-inference`, lotes de hasta `LLM_BATCH_SIZE` reseñas (05 §5). |
 
-**Configuración** (variables de entorno, 03 §5). Ya están en el compose: `MONGO_URI`, `MONGO_TIMEOUT_S`, `RABBITMQ_URI`, `RABBITMQ_TIMEOUT_S`, `LLM_ADAPTER_URL`, `LLM_ADAPTER_TIMEOUT_S`, `RETRY_MAX_BACKOFF_S` y `LLM_BATCH_SIZE`, cuántas reseñas van en cada pedido a `llm-adapter`. Esta última se define una sola vez en el compose y la comparte el adaptador, que la usa como máximo por pedido.
+**Configuración** (variables de entorno, 03 §5). Ya están en el compose: `MONGO_URI`, `MONGO_TIMEOUT_S`, `RABBITMQ_URI`, `RABBITMQ_TIMEOUT_S`, `LLM_ADAPTER_URL`, `LLM_ADAPTER_TIMEOUT_S`, `LLM_ADAPTER_RETRY_S` (espera fija entre reintentos ante un `503` del adaptador, 5 s; A17), `RETRY_MAX_BACKOFF_S` y `LLM_BATCH_SIZE`, cuántas reseñas van en cada pedido a `llm-adapter`. Esta última se define una sola vez en el compose y la comparte el adaptador, que la usa como máximo por pedido.
 
 ---
 
@@ -62,7 +62,7 @@ si no:
 | C1 | Warm start | Existe la marca. | No publica nada (ni estado ni auditoría), no llama a `llm-adapter`, no escribe en Mongo y termina con código 0. |
 | C2 | Cold start | Base recién cargada, sin marca. | Publica `curation_started`; corre F1–F9; publica `curation_finished` y, **recién con la confirmación del broker**, guarda la marca; termina con código 0. |
 | C5 | Mongo o RabbitMQ no responden | — | Reintenta con backoff exponencial con tope (03 §6). No termina ni publica nada mientras tanto. |
-| C6 | `llm-adapter` no responde o responde 503 | En F5. | Reintenta con backoff sin límite de tiempo (V2). El estado sigue en `curation_started`. |
+| C6 | `llm-adapter` no responde o responde 503 | En F5. | Reenvía **el mismo lote** sin límite de tiempo (V2): ante un `503`, cada `LLM_ADAPTER_RETRY_S` (5 s, A17); ante un timeout o un error de red, con backoff exponencial con tope (03 §6). El lote no avanza ni se descarta, y el estado sigue en `curation_started`. |
 | C7 | Error inesperado (bug, invariante rota) | — | Log `error` y termina con código distinto de 0. `restart: on-failure` lo vuelve a lanzar, pero retomar una curación cortada está fuera de alcance (§9): se arranca de cero con `docker compose down -v`. |
 
 C3 (curación interrumpida) y C4 (corte entre `curation_finished` y la marca) se eliminaron con A16. Los demás escenarios conservan su número, que es el que usan los tests.
@@ -182,7 +182,8 @@ El registro es la misma categoría · `deleted` · `field: null` · `before`: do
 **Llamadas a `llm-adapter`:**
 - Lotes de `LLM_BATCH_SIZE` reseñas (`id` = ID de la reseña, `text` = `comment`).
 - Respuesta `200`: cada ítem se procesa por separado, según lo anterior.
-- `503`, timeout o error de red: se reintenta **el mismo lote** con backoff, sin límite y sin que cuente como intento (V2). Que el adaptador no esté disponible no es una salida inválida.
+- `503`: ningún modelo está disponible. Se reenvía **el mismo lote** cada `LLM_ADAPTER_RETRY_S` (5 s), sin límite y sin que cuente como intento (V2, A17): el lote no avanza ni se descarta ninguna de sus reseñas hasta que el adaptador lo resuelva. Que el adaptador no esté disponible no es una salida inválida.
+- Timeout o error de red: también se reenvía el mismo lote sin límite, pero con backoff exponencial con tope (03 §6).
 - Otro status (por ejemplo, `400`): es un bug; se aplica C7.
 
 | Caso | Entrada | Resultado |
@@ -193,7 +194,7 @@ El registro es la misma categoría · `deleted` · `field: null` · `before`: do
 | F5.4 | La reseña falta en la respuesta | Igual que F5.3. |
 | F5.5 | El adaptador responde `rating: 7` (o sin `justification`) | Igual que F5.3. |
 | F5.6 | `rating: 6`, `comment: "..."` | Se elimina sin llamar al LLM, un registro `rating_out_of_range`/`deleted`. |
-| F5.7 | El adaptador responde 503 durante 10 minutos | Espera y reintenta el lote; el estado sigue en `curation_started`. Al final, el resultado es el mismo que sin la demora. |
+| F5.7 | El adaptador responde 503 durante 10 minutos | Reenvía el mismo lote cada 5 s (unos 120 intentos, un `warn` por cada uno), sin pasar al siguiente ni eliminar reseñas; el estado sigue en `curation_started`. Al final, el resultado es el mismo que sin la demora. |
 | F5.9 | `rating: "4"` | No se envía; la convierte F8. |
 
 ### 5.6 F6 — Películas duplicadas (RF-SAN-02, A1, A2)
@@ -411,6 +412,7 @@ Todas quedaron reflejadas también en los contratos, en el lugar que indica la �
 | A14 | `user_email` en el `before` de las reseñas eliminadas | Se incluye: `/audit` es una vista de administración, y es lógico que quien audita vea el documento completo. La prohibición de 01 vale para las lecturas públicas. | P7 | 01 §3.2, §3.4 |
 | A15 | Fechas futuras (reemplaza a A6) | Una `date` posterior al momento de referencia (el instante en que arranca la curación) se reemplaza por ese momento, con un registro `invalid_date`. F4 desempata con la fecha ya ajustada. Motivo: con la fecha futura, `catalog-api` descartaba en silencio el voto nuevo de ese usuario sobre esa película, porque la reseña guardada parecía más reciente. | §3, F4, F8 | 06 §3, reglas 6 y 7; 01 §3.2, §3.4.1, §7 |
 | A16 | Curación interrumpida | Fuera de alcance: si la curación se corta a mitad, se arranca de cero con `docker compose down -v`. Se eliminaron P1 (determinismo), P5 (idempotencia), C3, C4, F5.8, F6.7 y F9.5, con sus tests. P2 (publicar antes de aplicar) se mantiene porque lo exige RF-SAN-11. | §3, §4, §9 | 02 §1, §3, §5, §8; 04 §5.3; RF-CIC |
+| A17 | Espera ante un `503` de `llm-adapter` | Fija, de `LLM_ADAPTER_RETRY_S` (5 s, igual al `Retry-After` del adaptador), sin límite de intentos y sin tope de tiempo: un `503` dice que ningún modelo está disponible, y con una espera corta el lote sale apenas vuelve el modelo, en vez de esperar hasta 30 s. Timeouts y errores de red siguen con el backoff de 03 §6. (2026-12-08) | §3 (C6), F5 | 03 §5, §6; 06 §3, regla 8 |
 
 ## 12. Trazabilidad
 
