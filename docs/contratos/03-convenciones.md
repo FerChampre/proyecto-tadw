@@ -8,20 +8,21 @@ Reglas que todos los servicios cumplen, sin importar el lenguaje en que estén e
 
 Los nombres técnicos (servicio de Compose, hostname en la red, carpeta del repo y valor de `emitted_by` en los mensajes) están en inglés y en `kebab-case`. No usan guion bajo porque **no es válido en un hostname**: algunos clientes HTTP rechazan URLs como `http://catalog_api:8000`, y como cada servicio puede estar en un lenguaje distinto, no conviene arriesgarse.
 
-| Nombre anterior en el diagrama | Nombre técnico |
-|---|---|
-| `frontend` | `frontend` |
-| `ms_backend` | `backend` |
-| `catalog_api` | `catalog-api` |
-| `ms_Sanitizador` | `sanitizer` |
-| `IA_sanitizador` | `llm-adapter` |
-| `ms_Recomendador` | `recommender` |
-| `ms_auditor` | `auditor` |
-| — | `translator` |
-| `MongoDB` | `mongo` |
-| `RabbitMQ` | `rabbitmq` |
+| Nombre técnico |
+|---|
+| `frontend` |
+| `backend` |
+| `catalog-api` |
+| `sanitizer` |
+| `llm-adapter` |
+| `recommender` |
+| `auditor` |
+| `translator` |
+| `chatbot` |
+| `mongo` |
+| `rabbitmq` |
 
-El diagrama y los contratos usan los nombres técnicos; la primera columna queda como referencia.
+El diagrama y los contratos usan los nombres técnicos.
 
 ## 2. Identificadores de datos
 
@@ -98,9 +99,10 @@ Por `stdout`, **una línea JSON por evento**, con al menos `ts`, `level` (`debug
 | Red | Servicios | `internal` |
 |---|---|---|
 | `frontend_net` | `frontend`, `backend` | **no**: Docker no permite publicar puertos en el host desde una red interna |
-| `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `translator`, `sanitizer`, `llm-adapter`, `rabbitmq` | sí |
+| `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `translator`, `chatbot`, `sanitizer`, `llm-adapter`, `rabbitmq` | sí |
 | `data_net` | `mongo`, `catalog-api`, `sanitizer`, `auditor` | sí |
-| `llm_net` | `llm-adapter`, `ollama` | sí: el modelo es local y se descarga durante el build, así que nadie necesita salida a internet mientras corre |
+| `llm_net` | `llm-adapter`, `ollama` | sí: el modelo local de Ollama se descarga durante el build y Ollama nunca tiene salida a internet |
+| `egress_net` | `llm-adapter` | opcional (`internal: ${LLM_EGRESS_INTERNAL:-false}`): salida a internet solo para llamadas opcionales de `llm-adapter` a la API de Gemini cuando hay `SANITIZER_GEMINI_API_KEY`; con `LLM_EGRESS_INTERNAL=true` queda interna |
 
 El `frontend` solo está en `frontend_net`: **no puede resolver `mongo` ni conectarse** (requisito obligatorio del enunciado). Que `frontend_net` no sea interna solo le da salida a internet, no acceso a `mongo`, que está únicamente en `data_net`.
 
@@ -116,6 +118,6 @@ Cada servicio usa solo estas colecciones. Es parte del contrato aunque Mongo tod
 | `catalog-api` | Lectura sobre `movies` y `reviews`; escritura solo sobre `reviews` (reseñas nuevas). |
 | `auditor` | Lectura y escritura sobre `audit_records`. |
 
-`backend`, `recommender`, `translator` y `llm-adapter` **no acceden a Mongo**.
+`backend`, `recommender`, `translator`, `chatbot` y `llm-adapter` **no acceden a Mongo**.
 
 **Pendiente: usuarios con mínimo privilegio.** Más adelante se activa la autenticación y se crea un usuario por servicio con los permisos de la tabla. Las contraseñas entran por variables de entorno (§5) y los scripts las leen de ahí: nunca se escriben en un script. Al activarla, la carga inicial del dataset también va a necesitar credenciales.

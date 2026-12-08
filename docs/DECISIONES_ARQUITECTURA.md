@@ -1,6 +1,6 @@
 # Decisiones de arquitectura
 
-Resumen de las decisiones de diseño del equipo y de por qué se tomaron. Nació de las discusiones en el chat de claude.ai y está actualizado con los contratos de [contratos/](contratos/), que son la versión normativa. Si este documento no coincide con un contrato o con el diagrama de Drive (ver `CLAUDE.md`), valen ellos, y conviene actualizar este.
+Resumen de las decisiones de diseño del equipo y de por qué se tomaron. Nació de las discusiones originales y está actualizado con los contratos de [contratos/](contratos/), que son la versión normativa. Si este documento no coincide con un contrato de [contratos/](contratos/), valen los contratos y conviene actualizar este.
 
 Usa los nombres técnicos de [contratos/03-convenciones.md](contratos/03-convenciones.md) §1.
 
@@ -11,11 +11,12 @@ Regla general: **se separa por propiedad de los datos y por patrón de carga, no
 | Servicio | Accede a Mongo | Rol |
 |---|---|---|
 | `sanitizer` | Sí: lee y escribe `movies`, `reviews` y `curation`; además `createIndex` y `collMod` sobre `movies` y `reviews` | Curación en el cold start: deduplica, normaliza, purga e imputa ratings pidiéndoselos a `llm-adapter`. Trabaja sobre el esquema físico "sucio". Publica los estados `curation_started` y `curation_finished` y un registro de auditoría por cada cambio. |
-| `llm-adapter` | No | Único componente que conoce el LLM. El sanitizador le pide `POST /v1/rating-inference` y `translator` le pide `POST /v1/translate`, compartiendo el semáforo global de concurrencia hacia Ollama. |
+| `llm-adapter` | No | Único componente que conoce el LLM. Expone `POST /v1/rating-inference` (`sanitizer`), `POST /v1/translate` (`translator`) y `POST /v1/chat` (`chatbot`), compartiendo el semáforo global hacia Ollama y el gate opcional hacia Gemini. |
 | `translator` | No | Microservicio de traducción dinámica (`RF-LLM-01`): mantiene caché persistente SQLite WAL en volumen local con poda LRU, deduplica en lote y por concurrencia (`singleflight`) y delega en `llm-adapter`. |
+| `chatbot` | No | Asistente cinéfilo conversacional RAG (`RF-LLM-02`): interpreta la intención, recupera películas reales desde `catalog-api` y `recommender` (`GET /v1/search` y recomendaciones) y genera respuestas fundamentadas vía `llm-adapter`. |
 | `catalog-api` | Sí: lee `movies` y `reviews`; escribe solo `reviews` | Lecturas del catálogo por HTTP (tolerantes durante el cold start) y escritura de reseñas desde un consumidor de RabbitMQ. Es el único dueño de `reviews` después de la curación. `movies` queda de solo lectura: no se guardan estadísticas de reseñas (D10). |
 | `auditor` | Sí: lee y escribe `audit_records` | Consume los registros de auditoría, los guarda y los sirve para `/audit`. |
-| `backend` (gateway / BFF) | No | Único punto de entrada del frontend. Arma las respuestas con `catalog-api`, `recommender`, `auditor` y `translator`, sirve la lista de usuarios, publica las reseñas en RabbitMQ (`202 Accepted`) y habilita funciones según el estado del sistema. |
+| `backend` (gateway / BFF) | No | Único punto de entrada del frontend. Arma las respuestas con `catalog-api`, `recommender`, `auditor`, `translator` y `chatbot`, sirve la lista de usuarios, publica las reseñas en RabbitMQ (`202 Accepted`) y habilita funciones según el estado del sistema. |
 | `recommender` | No | Obtiene los datos con el contrato de exportación de `catalog-api` (`/v1/export/ratings`, `/v1/export/movies`, en NDJSON), entrena, guarda el modelo en su volumen y responde desde memoria (objetivo < 100 ms). |
 | `frontend` | No | Único servicio publicado en el host. Sirve la aplicación y hace de proxy de `/api/*` hacia el backend. |
 
@@ -27,16 +28,16 @@ Regla general: **se separa por propiedad de los datos y por patrón de carga, no
 
 ## IA en la curación
 
-- **`llm-adapter` es un servicio aparte.** En el chat se había recomendado unir la parte de IA al sanitizador; quedó separado como el único componente que conoce el LLM, así que cambiar de modelo o de proveedor es cambiar variables de entorno de un solo servicio. Se usa **solo un modelo local** servido por Ollama dentro del compose, sin API keys ni salida a internet. `LLM_PROVIDER=fake` da respuestas deterministas sin LLM, para desarrollo y tests ([contratos/05-apis.md](contratos/05-apis.md) §5).
+- **`llm-adapter` es un servicio aparte.** En el chat se había recomendado unir la parte de IA al sanitizador; quedó separado como el único componente que conoce el LLM, así que cambiar de modelo o de proveedor es cambiar variables de entorno de un solo servicio. Por defecto funciona 100 % en local con un modelo servido por Ollama dentro de `llm_net`, sin API keys ni `.env`. Opcionalmente, si se define `SANITIZER_GEMINI_API_KEY`, `/v1/rating-inference` y `/v1/chat` consultan primero a Gemini (`egress_net`, con límites configurables de RPM/día) y hacen respaldo automático a Ollama (`/v1/translate` y el calentamiento siempre usan el modelo local). `LLM_PROVIDER=fake` da respuestas deterministas sin LLM, para desarrollo y tests ([contratos/05-apis.md](contratos/05-apis.md) §5).
 - **Se conservó la idea de usar el LLM "como función"**, no como agente con MCP: el sanitizador manda lotes de `LLM_BATCH_SIZE` reseñas (una sola variable en el compose, compartida con el adaptador) y recibe una salida estructurada `{rating, justification}`. El adaptador valida (`rating` entero de 1 a 5, `justification` no vacía; la pide en español y la recorta a 300 caracteres) y marca con `error: "invalid_output"` lo que no cumple. No decide nada sobre los datos: el sanitizador lee cada resultado, decide qué hacer y es el que escribe en Mongo. Los motivos: integridad, auditoría completa por construcción, reproducibilidad del cold start, y que la rúbrica penaliza las dependencias superfluas.
 - Si el adaptador no puede resolver una reseña, el sanitizador la elimina: hace un solo intento por reseña. Si el adaptador no responde o responde `503`, en cambio, reenvía el mismo lote sin límite (cada 5 s ante un `503`) ([contratos/06-reglas-de-curacion.md](contratos/06-reglas-de-curacion.md) §3).
 - Si se usan tools, deben ser **de dominio y acotadas**, no genéricas (`find`/`update` libres). No usar el MCP oficial de Mongo dentro del sistema; sirve solo como herramienta de desarrollo.
-- La función de traducción dinámica (`RF-LLM-01`) se implementa con el servicio dedicado `translator` (con caché SQLite en volumen propio) invocado por `backend` según la cookie `lang`, devolviendo `Content-Language` y `Vary: Cookie` ([contratos/05-apis.md](contratos/05-apis.md) §1.1) y delegando la inferencia en `POST /v1/translate` de `llm-adapter`. Si más adelante se implementa el chat cinéfilo (`RF-LLM-02`), se agrega en `llm-adapter` pidiendo datos a `catalog-api` y `recommender`, nunca directo a Mongo.
+- Las capacidades interactivas con LLM del frontend se apoyan en microservicios dedicados detrás del `backend` (nunca directo a Mongo): traducción dinámica (`RF-LLM-01`) con `translator` (caché SQLite WAL, `Content-Language` y `Vary: Cookie` según cookie `lang`; [contratos/05-apis.md](contratos/05-apis.md) §1.1) delegando en `POST /v1/translate` de `llm-adapter`, y el asistente cinéfilo conversacional (`RF-LLM-02`) con `chatbot` (recuperación en `catalog-api` y `recommender`, y generación fundamentada vía `POST /v1/chat` en `llm-adapter`).
 - El prompt injection no es un requisito del enunciado. No presentarlo como amenaza central; como mucho, mencionarlo en una línea del README.
 
 ## Comunicación: HTTP vs RabbitMQ
 
-- **Consultas** (quien llama necesita la respuesta ya) → **HTTP**: `backend` → `catalog-api`, `recommender`, `auditor` y `translator`; `translator` → `llm-adapter`; `sanitizer` → `llm-adapter`; `recommender` → `catalog-api` (exportación); y el estado para el frontend (`GET /api/status`, que el frontend consulta cada 3 segundos hasta `indexed` y después cada 30).
+- **Consultas** (quien llama necesita la respuesta ya) → **HTTP**: `backend` → `catalog-api`, `recommender`, `auditor`, `translator` y `chatbot`; `translator` → `llm-adapter`; `chatbot` → `catalog-api`, `recommender` y `llm-adapter`; `sanitizer` → `llm-adapter`; `recommender` → `catalog-api` (exportación); y el estado para el frontend (`GET /api/status`, que el frontend consulta cada 3 segundos hasta `indexed` y después cada 30).
 - **Comandos o eventos** (sin esperar respuesta, o con consumidores desconocidos) → **RabbitMQ** ([contratos/04-mensajes.md](contratos/04-mensajes.md)):
   - `review.submitted`: `backend` → `catalog-api`. La ingesta asincrónica de votos y reseñas la exige el enunciado.
   - `curation.change_applied`: `sanitizer` → `auditor`, un mensaje por registro de auditoría. El sanitizador no sabe quién lo lee.
@@ -64,7 +65,7 @@ Detalle en [contratos/02-maquina-de-estados.md](contratos/02-maquina-de-estados.
 - **Reglas de orden**, que hacen que nadie tenga que retroceder ni revisar el stream:
   1. El sanitizador publica `curation_finished`, espera la confirmación y recién después guarda la marca. Si existe la marca, el anuncio ya salió.
   2. El recomendador guarda el modelo en su volumen y recién después publica `indexed`. Si el estado es `indexed`, el modelo está guardado.
-- **Qué habilita cada estado:** los votos se habilitan en `curation_finished` (V1: el enunciado pide pausarlos hasta que el catálogo sea consistente, no hasta tener recomendador) y las recomendaciones en `indexed`. Antes, el backend responde `503 not_ready` con el estado actual. En un warm start el estado es `indexed` desde el primer instante; mientras el recomendador carga su modelo, el backend responde `503 dependency_unavailable` y el frontend muestra las recomendaciones como "cargando".
+- **Qué habilita cada estado:** los votos y la traducción se habilitan en `curation_finished` (V1: el enunciado pide pausar votos hasta que el catálogo sea consistente, no hasta tener recomendador), mientras que las recomendaciones (`features.recommendations`) y el chat cinéfilo (`features.chat`) se habilitan recién en `indexed`. Antes, el backend responde `503 not_ready` con el estado actual. En un warm start el estado es `indexed` desde el primer instante; mientras el recomendador carga su modelo, el backend responde `503 dependency_unavailable` y el frontend muestra las recomendaciones como "cargando".
 - Cada servicio reacciona al **estado actual** con acciones idempotentes, no a eventos sueltos. El `auditor` no depende del estado: consume y sirve `/audit` desde que arranca.
 - **No hay estado de error (V2).** Toda llamada a una dependencia tiene timeout y se reintenta dentro del proceso con backoff exponencial con tope, configurable por variables de entorno. Mientras tanto el estado no cambia (por ejemplo, sigue en `curation_started` mientras el LLM no responda). Reintentar dentro del proceso, y no reiniciando el contenedor, evita perder el trabajo hecho y volver a curar desde el principio. `restart: on-failure` queda solo para errores inesperados.
 - **Alcance:** compose entero (cold y warm start), reinicios de contenedores sin pérdida de volúmenes y cold start interrumpido después de la curación. Quedan fuera de alcance borrar un solo volumen y cortar el cold start mientras corre la curación; los dos se resuelven con `docker compose down -v`.
@@ -86,12 +87,13 @@ Durante el cold start, `catalog-api` sirve datos sucios, porque el enunciado exi
 | Red | Servicios | Interna |
 |---|---|---|
 | `frontend_net` | `frontend`, `backend` | No: Docker no permite publicar puertos desde una red interna. |
-| `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `translator`, `sanitizer`, `llm-adapter`, `rabbitmq` | Sí |
+| `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `translator`, `chatbot`, `sanitizer`, `llm-adapter`, `rabbitmq` | Sí |
 | `data_net` | `mongo`, `catalog-api`, `sanitizer`, `auditor` | Sí |
 | `llm_net` | `llm-adapter`, `ollama` | Sí |
+| `egress_net` | `llm-adapter` | Opcional (`internal: ${LLM_EGRESS_INTERNAL:-false}`): salida a internet solo para llamadas opcionales de `llm-adapter` a Gemini si se configura `SANITIZER_GEMINI_API_KEY`; con `LLM_EGRESS_INTERNAL=true` queda totalmente interna. |
 
 - El `frontend` solo está en `frontend_net`, así que no puede resolver `mongo` ni conectarse (requisito obligatorio del enunciado).
-- Ningún servicio necesita salida a internet mientras corre: el modelo es local y se descarga durante el build. `ollama` está solo en `llm_net`, interna, y únicamente `llm-adapter` llega a él.
+- Por defecto el stack funciona sin `.env` ni claves externas: `ollama` descarga el modelo durante el build y vive únicamente en `llm_net` (interna, sin salida a internet). Solo `llm-adapter` participa de `egress_net` para poder consultar Gemini cuando existe `SANITIZER_GEMINI_API_KEY`, y esa salida puede bloquearse sin editar el compose definiendo `LLM_EGRESS_INTERNAL=true`.
 
 ## Decisiones cerradas en los contratos
 
@@ -120,5 +122,5 @@ Durante el cold start, `catalog-api` sirve datos sucios, porque el enunciado exi
 - El estado vive en el stream `system.state` de RabbitMQ, no en una colección `system_state` de Mongo.
 - `llm-adapter` quedó como servicio aparte; en el chat se recomendaba unirlo al sanitizador.
 - Las APIs son HTTP con JSON, no GraphQL. La idea del esquema "nullable salvo la identidad" se mantiene como "`null` antes que error".
-- El LLM es local (Ollama en `llm_net`); no hay proveedores remotos ni red con salida a internet para el LLM.
+- El LLM por defecto es local (Ollama en `llm_net` sin necesidad de `.env`); opcionalmente `llm-adapter` admite Gemini con respaldo local vía `egress_net` si se define `SANITIZER_GEMINI_API_KEY`.
 - Se usan los nombres técnicos de [contratos/03-convenciones.md](contratos/03-convenciones.md) §1 (`ms_backend` → `backend`, `ms_Sanitizador` → `sanitizer`, `IA_sanitizador` → `llm-adapter`, etc.) en vez de los del chat.
