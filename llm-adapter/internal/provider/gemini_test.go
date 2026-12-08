@@ -84,10 +84,17 @@ func TestGeminiFormaDelPedido(t *testing.T) {
 		t.Fatal("no debe mandar thinkingConfig")
 	}
 	schema, _ := json.Marshal(config["responseJsonSchema"])
-	for _, want := range []string{`"required":["1","2"]`, `"enum":[1,2,3,4,5]`, `"additionalProperties":false`} {
+	for _, want := range []string{`"required":["1","2"]`, `"enum":[1,2,3,4,5]`, `"additionalProperties":false`,
+		`"required":["rating","justification"]`, `"maxLength":120`} {
 		if !strings.Contains(string(schema), want) {
 			t.Fatalf("esquema sin %s: %s", want, schema)
 		}
+	}
+	// A Gemini se le sigue pidiendo la justificación, después de la nota (plan §4.3). El
+	// orden se mira en el esquema crudo: schema se re-serializó desde un map.
+	if raw := string(Schema(2)); strings.Index(raw, `"rating"`) > strings.Index(raw, `"justification"`) ||
+		strings.Index(raw, `"1":`) > strings.Index(raw, `"2":`) {
+		t.Fatalf("orden del esquema: %s", raw)
 	}
 	system := fake.body["systemInstruction"].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"]
 	if system != systemPrompt {
@@ -217,7 +224,7 @@ func TestGeminiConexionRechazadaEsUnavailable(t *testing.T) {
 }
 
 func TestPromptPideUnaOracionSinComillas(t *testing.T) {
-	for _, want := range []string{"18 words", "120 characters", "ending in a period", "Never use double quotes"} {
+	for _, want := range []string{"justification in English", "18 words", "120 characters", "ending in a period", "Never use double quotes"} {
 		if !strings.Contains(systemPrompt, want) {
 			t.Fatalf("el prompt no contiene %q", want)
 		}

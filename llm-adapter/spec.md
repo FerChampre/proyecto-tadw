@@ -96,7 +96,7 @@ Los campos que no están en el contrato se ignoran. Un `text` de más de 2.000 c
 | Nota válida | `{"id", "rating": <entero 1..5>, "justification": <texto de 1 a 300 caracteres>, "error": null}` |
 | El modelo no la resolvió | `{"id", "rating": null, "justification": null, "error": "invalid_output"}` |
 
-La justificación es breve y dice por qué esa nota (por ejemplo, "Elogia el guion y las actuaciones"). **Se le pide al modelo que la escriba en español, pero el idioma no se valida** (A5): detectar el idioma de un texto de pocas palabras no es confiable.
+La justificación es breve y dice por qué esa nota (por ejemplo, "Praises the script and the performances."). **Se le pide al modelo remoto (Gemini) que la escriba en inglés, como todos los textos que se guardan en los datos, pero el idioma no se valida** (A5): detectar el idioma de un texto de pocas palabras no es confiable. **Al modelo local no se le pide justificación** (A20): las reseñas que resuelve llevan el texto fijo "Rating inferred by local model based on review tone; without justification.", que cumple esta misma forma.
 
 ### 4.3 Qué hace el adaptador con la respuesta del modelo
 
@@ -209,7 +209,8 @@ No se loguean los textos de las reseñas.
 | A2 | Mínimo de salidas válidas | 98 % en una muestra de 200 reseñas reales. | §7 | — |
 | A3 | Coherencia de la nota | A 1 punto o menos de la real en el 60 % de 200 reseñas con nota; se informa también el acierto exacto y el error absoluto medio. | §7 | — |
 | A4 | Justificación de más de 300 caracteres | Se recorta en el último espacio y el ítem es válido. | §4.3 | 05 §5 |
-| A5 | Idioma de la justificación | Se pide en español, pero no se valida. | §4.2 | 05 §5 |
+| A5 | Idioma de la justificación | Se pide en inglés, como todos los textos de los datos, pero no se valida. | §4.2 | 05 §5 |
+| A20 | Justificación del modelo local | No se le pide: copiaba la reseña en inglés en el 75 % de los casos y era más de la mitad del tiempo de cada llamada. El adaptador pone un texto fijo ([INFORME_JUSTIFICACION.md](INFORME_JUSTIFICACION.md) §7). | §4.2 | 05 §5 |
 | A6 | Proveedor por defecto | El compose usa el Ollama local; `fake` solo pisando la variable. | §2, §5 | Compose |
 | A7 | Solo modelo local | Sin proveedores remotos, sin API keys y sin salida a internet. Red interna `llm_net` para `llm-adapter` y `ollama`; `egress_net` desaparece. | §1, §2 | 05 §5, 03 §8, compose |
 | A8 | Tamaño del lote configurable | `LLM_BATCH_SIZE` se define una sola vez en el compose y la usan el sanitizer (tamaño de sus lotes) y el adaptador (máximo que acepta). Sin el tope fijo de 20. | §2, §4.1 | 05 §5, compose; sanitizer |

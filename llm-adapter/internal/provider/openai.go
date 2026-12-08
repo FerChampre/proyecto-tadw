@@ -12,29 +12,44 @@ import (
 	"strings"
 )
 
-// Instrucciones al modelo, compartidas por ollama y Gemini. En inglés, porque los
-// modelos chicos las siguen mejor; la justificación se pide en español, pero el idioma
-// no se valida (spec A5). Se pide una sola oración completa y sin comillas: bajo la
-// gramática de ollama, una comilla sin escapar cierra el string en mitad de la frase.
+// Instrucciones para Gemini (rating-inference). La justificación se pide en inglés,
+// como todos los textos que se guardan en los datos, aunque el idioma no se valida
+// (spec A5). Se pide una sola oración completa, sin comillas y sin copiar la reseña.
 const systemPrompt = "You rate movie reviews. For each numbered review, return under its number " +
 	"a rating from 1 (very negative) to 5 (very positive) and a short justification " +
-	"in Spanish explaining the rating. The justification must be a single complete " +
+	"in English explaining the rating. The justification must be a single complete " +
 	"sentence ending in a period, at most 18 words and under 120 characters. " +
 	"Never use double quotes and never quote the review: paraphrase it."
 
-// MaxJustificationChars es el largo máximo que el esquema le permite al modelo. Acota
-// cuánto puede escribir, y con eso cuánto tarda una llamada: la justificación es la
-// mayor parte de la salida. Con 80 caracteres, el tope cortaba más de la mitad de las
-// frases en mitad de una palabra; 120 alcanza para una oración de hasta 18 palabras.
+// localSystemPrompt son las instrucciones para el modelo local (ollama), que solo
+// devuelve la nota. Con qwen2.5:0.5b, la justificación copiaba la reseña en inglés en
+// el 75 % de los casos, y generarla era más de la mitad del tiempo de cada llamada
+// (INFORME_JUSTIFICACION.md). La justificación la pone el adaptador: LocalJustification.
+// La escala se describe completa: con solo los extremos ("1 very negative ... 5 very
+// positive"), sacar la justificación bajaba la nota (±1 de 86 % a 79,5 % en la muestra
+// rated de cmd/bench); con la escala completa queda en 85 %, con mejor acierto exacto.
+const localSystemPrompt = "You rate movie reviews by the opinion of the reviewer. For each numbered " +
+	"review, return under its number a rating from 1 to 5: 1 terrible, 2 poor, 3 mixed or average, " +
+	"4 good, 5 excellent."
+
+// LocalJustification es la justificación de las reseñas que resuelve el modelo local,
+// que no la genera. Cumple el contrato (justificación no vacía, 05 §5), así que el
+// sanitizer y el auditor la tratan como cualquier otra.
+const LocalJustification = "Rating inferred by local model based on review tone; without justification."
+
+// MaxJustificationChars es el largo máximo de la justificación en el esquema de Gemini.
+// Gemini ignora maxLength (el límite real lo pone el prompt), pero la validación lo usa
+// para detectar justificaciones cortadas por el tope (inference.trimCappedJustification).
 // Queda por debajo de los 300 caracteres de la spec, que igual se validan después
 // (spec §4.3).
 const MaxJustificationChars = 120
 
-// Tokens que se le permiten al modelo por reseña, más un margen fijo (plan §4.1). El
-// esquema ya acota la salida; este límite es la última defensa contra una respuesta
-// que no termina.
+// Tokens que se le permiten al modelo local por reseña, más un margen fijo (plan §4.1).
+// Solo genera la nota (`"1":{"rating":4}`, unos 10 tokens con los espacios). El esquema
+// ya acota la salida; este límite es la última defensa contra una respuesta que no
+// termina.
 const (
-	maxTokensPerItem = 120
+	maxTokensPerItem = 20
 	maxTokensBase    = 40
 
 	minTranslateTokens = 256
@@ -102,13 +117,25 @@ type chatResponse struct {
 	} `json:"choices"`
 }
 
-// Infer hace una llamada al modelo con todas las reseñas del grupo.
+// Infer hace una llamada al modelo con todas las reseñas del grupo. Al modelo local solo
+// se le pide la nota: cada reseña que vuelve con nota lleva LocalJustification, y si el
+// modelo devolviera otra justificación, se descarta.
 func (o *OpenAI) Infer(ctx context.Context, items []Item) ([]Output, error) {
 	content, err := o.doChatCompletion(ctx, o.request(items))
 	if err != nil {
 		return nil, err
 	}
-	return parseResults(content, len(items))
+	outputs, err := parseResults(content, len(items))
+	if err != nil {
+		return nil, err
+	}
+	justification, _ := json.Marshal(LocalJustification)
+	for i := range outputs {
+		if outputs[i].Rating != nil {
+			outputs[i].Justification = justification
+		}
+	}
+	return outputs, nil
 }
 
 // Translate traduce un texto individual al idioma destino preservando títulos y nombres propios.
@@ -200,14 +227,14 @@ func (o *OpenAI) request(items []Item) chatRequest {
 	return chatRequest{
 		Model: o.model,
 		Messages: []chatMessage{
-			{Role: "system", Content: systemPrompt},
+			{Role: "system", Content: localSystemPrompt},
 			{Role: "user", Content: numberedReviews(items)},
 		},
 		Temperature: 0,
 		MaxTokens:   maxTokensPerItem*len(items) + maxTokensBase,
 		ResponseFormat: &responseFormat{
 			Type:       "json_schema",
-			JSONSchema: jsonSchema{Name: "ratings", Strict: true, Schema: Schema(len(items))},
+			JSONSchema: jsonSchema{Name: "ratings", Strict: true, Schema: RatingSchema(len(items))},
 		},
 	}
 }
@@ -293,19 +320,32 @@ func parseTranslationResult(content string) (string, error) {
 	return text, nil
 }
 
-// Schema es el esquema de la respuesta para un grupo de k reseñas: un objeto con una
-// clave por reseña ("1".."k"), todas obligatorias, y en cada una la nota (1..5) y la
-// justificación. Ollama restringe la generación a él, así que el modelo devuelve cada
-// número exactamente una vez y en orden: no puede repetir ni saltear reseñas.
+// Schema es el esquema de la respuesta de Gemini para un grupo de k reseñas: un objeto
+// con una clave por reseña ("1".."k"), todas obligatorias, y en cada una la nota (1..5)
+// y la justificación.
 //
 // Se arma como texto y no con un map: encoding/json ordena las claves de un map, y el
 // modelo genera las propiedades en el orden del esquema. Con la justificación antes
 // que la nota (orden alfabético), los modelos chicos se confunden (plan §4.3).
 func Schema(k int) json.RawMessage {
-	item := fmt.Sprintf(`{"type":"object","properties":{`+
+	return keyedSchema(k, fmt.Sprintf(`{"type":"object","properties":{`+
 		`"rating":{"type":"integer","enum":[1,2,3,4,5]},`+
 		`"justification":{"type":"string","minLength":1,"maxLength":%d}},`+
-		`"required":["rating","justification"],"additionalProperties":false}`, MaxJustificationChars)
+		`"required":["rating","justification"],"additionalProperties":false}`, MaxJustificationChars))
+}
+
+// RatingSchema es el esquema del modelo local: como Schema, pero cada reseña lleva solo
+// la nota. Ollama restringe la generación a él, así que el modelo devuelve cada número
+// exactamente una vez y en orden: no puede repetir ni saltear reseñas.
+func RatingSchema(k int) json.RawMessage {
+	return keyedSchema(k, `{"type":"object","properties":{`+
+		`"rating":{"type":"integer","enum":[1,2,3,4,5]}},`+
+		`"required":["rating"],"additionalProperties":false}`)
+}
+
+// keyedSchema arma un objeto con las claves "1".."k", todas obligatorias y en orden,
+// cada una con el esquema item.
+func keyedSchema(k int, item string) json.RawMessage {
 	properties := make([]string, k)
 	required := make([]string, k)
 	for i := range k {

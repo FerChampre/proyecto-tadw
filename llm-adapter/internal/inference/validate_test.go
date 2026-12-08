@@ -160,3 +160,12 @@ func TestTopeDelEsquema_UnaSolaPalabraLargaNoSeToca(t *testing.T) {
 		t.Fatalf("got %q (truncated=%v)", got, truncated)
 	}
 }
+
+func TestJustificacionDelModeloLocalPasaSinCambios(t *testing.T) {
+	// La justificación fija del modelo local tiene que pasar la validación tal cual: si
+	// se recortara o invalidara, el sanitizer borraría la reseña (06 §3).
+	got, truncated := justification(t, provider.LocalJustification)
+	if got != provider.LocalJustification || truncated {
+		t.Fatalf("got %q (truncated=%v)", got, truncated)
+	}
+}
