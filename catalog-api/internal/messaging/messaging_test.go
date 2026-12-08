@@ -215,6 +215,15 @@ func TestParseAndValidateReview(t *testing.T) {
 		t.Fatalf("unexpected parsed input: %+v", parsedInput)
 	}
 
+	subSecondPayload := strings.Replace(string(validReviewPayload()), "2026-12-01T14:59:58Z", "2026-12-01T14:59:58.123Z", 1)
+	parsedSubSec, err := ParseAndValidateReview([]byte(subSecondPayload))
+	if err != nil {
+		t.Fatalf("expected valid millisecond payload, got %v", err)
+	}
+	if !parsedSubSec.SubmittedAt.Equal(time.Date(2026, 12, 1, 14, 59, 58, 123_000_000, time.UTC)) {
+		t.Fatalf("expected millisecond precision preserved, got %v", parsedSubSec.SubmittedAt)
+	}
+
 	invalidPayloads := map[string]string{
 		"malformed_json":        `{broken`,
 		"schema_v2":             `{"schema_version":2,"movie_id":"573a13a4f29313caabd10527","user_id":"usr_0042","user_name":"A","user_email":"a@b.c","rating":4,"comment":"ok","submitted_at":"2026-12-01T14:59:58Z"}`,
@@ -356,6 +365,35 @@ func TestReviewProcessor_PublishReviewStored(t *testing.T) {
 		}
 	})
 
+	t.Run("redelivers_publish_after_crash_between_upsert_and_confirm", func(t *testing.T) {
+		repo := &fakeReviewWriter{
+			existsResults: []bool{true, true},
+			upsertResults: []bool{true, true},
+		}
+		publisher := &fakePublisher{
+			errs: []error{errors.New("broker crashed before confirm")},
+		}
+		processor := NewReviewProcessor(repo, publisher, 2*time.Second, discardLogger())
+		ctxCrash, cancelCrash := context.WithCancel(context.Background())
+		processor.sleep = func(_ context.Context, _ time.Duration) bool {
+			cancelCrash()
+			return false
+		}
+
+		delivery1 := &fakeDelivery{body: validReviewPayload()}
+		processor.Process(ctxCrash, delivery1)
+		if delivery1.ackCount != 0 || len(publisher.events) != 0 {
+			t.Fatalf("expected no ack or published event when interrupted before confirm")
+		}
+
+		// Redelivery after process recovery sees matching stored state and completes publish + ack.
+		delivery2 := &fakeDelivery{body: validReviewPayload()}
+		processor.Process(context.Background(), delivery2)
+		if delivery2.ackCount != 1 || len(publisher.events) != 1 || repo.upsertCalls != 2 {
+			t.Fatalf("expected redelivery to publish once and ack, got ack=%d events=%d upserts=%d", delivery2.ackCount, len(publisher.events), repo.upsertCalls)
+		}
+	})
+
 	t.Run("build_review_stored_payload_contract", func(t *testing.T) {
 		now := time.Date(2026, 12, 1, 15, 5, 0, 0, time.UTC)
 		raw, err := BuildReviewStoredMessage(ReviewStoredEvent{
@@ -373,6 +411,25 @@ func TestReviewProcessor_PublishReviewStored(t *testing.T) {
 		}
 		if payloadMap["schema_version"] != float64(1) || payloadMap["emitted_by"] != "catalog-api" || payloadMap["movie_id"] != "573a13a4f29313caabd10527" || payloadMap["user_id"] != "usr_0042" || payloadMap["rating"] != float64(5) || payloadMap["date"] != "2026-12-01T14:59:58Z" || payloadMap["emitted_at"] != "2026-12-01T15:05:00Z" || payloadMap["message_id"] == "" {
 			t.Fatalf("unexpected review.stored payload: %v", payloadMap)
+		}
+
+		nowSub := time.Date(2026, 12, 1, 15, 5, 0, 987_654_321, time.UTC)
+		dateSub := time.Date(2026, 12, 1, 14, 59, 58, 123_456_789, time.UTC)
+		rawSub, err := BuildReviewStoredMessage(ReviewStoredEvent{
+			MovieID: "573a13a4f29313caabd10527",
+			UserID:  "usr_0042",
+			Rating:  5,
+			Date:    dateSub,
+		}, nowSub)
+		if err != nil {
+			t.Fatalf("marshal sub-second error: %v", err)
+		}
+		var subMap map[string]any
+		if err := json.Unmarshal(rawSub, &subMap); err != nil {
+			t.Fatalf("unmarshal sub-second error: %v", err)
+		}
+		if subMap["date"] != "2026-12-01T14:59:58.123Z" || subMap["emitted_at"] != "2026-12-01T15:05:00.987Z" {
+			t.Fatalf("expected 3-decimal millisecond timestamps, got date=%v emitted_at=%v", subMap["date"], subMap["emitted_at"])
 		}
 	})
 }

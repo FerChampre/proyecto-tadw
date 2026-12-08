@@ -34,11 +34,11 @@ func BuildReviewStoredMessage(event ReviewStoredEvent, now time.Time) ([]byte, e
 		MessageID:     uuid.NewString(),
 		SchemaVersion: 1,
 		EmittedBy:     serviceName,
-		EmittedAt:     now.UTC().Format(time.RFC3339),
+		EmittedAt:     now.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
 		MovieID:       event.MovieID,
 		UserID:        event.UserID,
 		Rating:        event.Rating,
-		Date:          event.Date.UTC().Format(time.RFC3339),
+		Date:          event.Date.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
 	}
 	return json.Marshal(payload)
 }

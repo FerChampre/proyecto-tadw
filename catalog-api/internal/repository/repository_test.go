@@ -128,6 +128,34 @@ func TestBuildUpsertReviewPipeline(t *testing.T) {
 	}
 }
 
+func TestIsStoredReviewCurrent(t *testing.T) {
+	submittedAt := time.Date(2026, 12, 1, 15, 30, 0, 123_456_000, time.UTC)
+	input := ReviewUpsertInput{
+		Rating:      5,
+		SubmittedAt: submittedAt,
+	}
+
+	exactDate := bson.NewDateTimeFromTime(submittedAt)
+	truncatedDate := bson.NewDateTimeFromTime(submittedAt.Truncate(time.Millisecond))
+	newerDate := bson.NewDateTimeFromTime(submittedAt.Add(time.Millisecond))
+
+	if !IsStoredReviewCurrent(&exactDate, 5, input) {
+		t.Fatalf("expected exact stored review state to match")
+	}
+	if !IsStoredReviewCurrent(&truncatedDate, 5, input) {
+		t.Fatalf("expected millisecond-truncated stored date to match")
+	}
+	if IsStoredReviewCurrent(&newerDate, 5, input) {
+		t.Fatalf("expected newer stored date not to match stale delivery")
+	}
+	if IsStoredReviewCurrent(&exactDate, 4, input) {
+		t.Fatalf("expected same timestamp with different rating not to match")
+	}
+	if IsStoredReviewCurrent(nil, 5, input) {
+		t.Fatalf("expected nil stored date not to match")
+	}
+}
+
 func docToMap(doc bson.D) map[string]any {
 	resultMap := make(map[string]any, len(doc))
 	for _, element := range doc {

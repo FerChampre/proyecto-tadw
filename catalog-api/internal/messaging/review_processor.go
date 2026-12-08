@@ -150,8 +150,9 @@ func parseISOUTC(raw string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("not RFC3339")
 }
 
-// ReviewProcessor validates, persists idempotently, publishes review.stored on changes,
-// and acknowledges or dead-letters review.submitted deliveries.
+// ReviewProcessor validates, persists idempotently, publishes review.stored whenever the persisted
+// review state matches the delivery (including redeliveries after publish failure), and acknowledges
+// or dead-letters review.submitted deliveries.
 type ReviewProcessor struct {
 	repo       repository.ReviewWriter
 	publisher  ReviewStoredPublisher
@@ -199,12 +200,12 @@ func (processor *ReviewProcessor) Process(ctx context.Context, delivery Delivery
 		return
 	}
 
-	changed, ok := processor.upsertWithRetry(ctx, input)
+	shouldPublish, ok := processor.upsertWithRetry(ctx, input)
 	if !ok {
 		return
 	}
 
-	if changed && processor.publisher != nil {
+	if shouldPublish && processor.publisher != nil {
 		event := ReviewStoredEvent{
 			MovieID: input.MovieID.Hex(),
 			UserID:  input.UserID,
@@ -245,9 +246,9 @@ func (processor *ReviewProcessor) upsertWithRetry(ctx context.Context, input rep
 		if ctx.Err() != nil {
 			return false, false
 		}
-		changed, err := processor.repo.UpsertReview(ctx, input)
+		shouldPublish, err := processor.repo.UpsertReview(ctx, input)
 		if err == nil {
-			return changed, true
+			return shouldPublish, true
 		}
 		delay := backoff.Next()
 		processor.logger.Warn("transient error upserting review, retrying", "err", err.Error(), "movie_id", input.MovieID.Hex(), "user_id", input.UserID, "retry_in_s", delay.Seconds())
