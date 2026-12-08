@@ -194,7 +194,9 @@ services:
     depends_on:
       ollama:
         condition: service_started
-    # egress_net: salida a internet, solo para llegar a la API de Gemini.
+    # egress_net: salida a internet opcional solo para llm-adapter -> Gemini cuando se
+    # configura SANITIZER_GEMINI_API_KEY (ollama, traducción y chat nunca salen a internet).
+    # Para aislar completamente el stack sin salida externa: LLM_EGRESS_INTERNAL=true.
     networks: [app_net, llm_net, egress_net]
 
   # Servidor del modelo local. Sin puertos en el host y sin salida a internet: el
@@ -286,9 +288,11 @@ networks:
   # Solo llm-adapter y ollama. Ollama no necesita salida a internet (03 §8).
   llm_net:
     internal: true
-  # Salida a internet, no interna. Solo la usa llm-adapter, para llamar a la API de
-  # Gemini (generativelanguage.googleapis.com); las redes internas no tienen salida.
-  egress_net: {}
+  # Salida a internet opcional (no interna por defecto), usada solo por llm-adapter
+  # para llegar a generativelanguage.googleapis.com cuando hay SANITIZER_GEMINI_API_KEY;
+  # las demás redes internas no tienen salida. Con LLM_EGRESS_INTERNAL=true queda interna.
+  egress_net:
+    internal: ${LLM_EGRESS_INTERNAL:-false}
 
 # --- Volúmenes (02 §10) ---------------------------------------------------------
 

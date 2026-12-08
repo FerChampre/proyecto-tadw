@@ -31,7 +31,7 @@ export interface SystemStatus {
   known: boolean;
   /** Estado más alto visto en la sesión; `null` mientras `known` es `false`. */
   state: SystemState | null;
-  /** `features` del estado de la sesión; las dos en `false` mientras `known` es `false`. */
+  /** `features` del estado de la sesión; todas en `false` mientras `known` es `false`. */
   features: Features;
   /** Si la última consulta falló (red caída o `503`): "No hay conexión con el servidor…". */
   connectionError: boolean;
@@ -39,7 +39,7 @@ export interface SystemStatus {
   recheck: () => void;
 }
 
-const DISABLED: Features = { vote: false, recommendations: false };
+const DISABLED: Features = { vote: false, recommendations: false, chat: false };
 
 const StatusContext = createContext<SystemStatus | null>(null);
 
@@ -121,7 +121,7 @@ export function useSystemStatus(): SystemStatus {
   return value;
 }
 
-/** `{vote, recommendations}` del estado de la sesión; los dos en `false` hasta la primera respuesta. */
+/** `{vote, recommendations, chat}` del estado de la sesión; todas en `false` hasta la primera respuesta. */
 // oxlint-disable-next-line react/only-export-components
 export function useFeatures(): Features {
   return useSystemStatus().features;

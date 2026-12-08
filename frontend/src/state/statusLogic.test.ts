@@ -4,7 +4,7 @@ import { mergeSessionStatus, parseStatus, statusPollInterval } from "./statusLog
 
 const status = (state: SystemState): StatusResponse => ({
   state,
-  features: { vote: state === "curation_finished" || state === "indexed", recommendations: state === "indexed" },
+  features: { vote: state === "curation_finished" || state === "indexed", recommendations: state === "indexed", chat: state === "indexed" },
 });
 
 const config = { statusFastMs: 3000, statusSlowMs: 30000 };
@@ -24,8 +24,8 @@ describe("estado más alto de la sesión (F19)", () => {
   });
 
   it("parseStatus valida el estado y normaliza las features", () => {
-    expect(parseStatus({ state: "indexed", features: { vote: true, recommendations: true } })).toEqual(status("indexed"));
-    expect(parseStatus({ state: "curation_finished", features: null })).toEqual({ state: "curation_finished", features: { vote: false, recommendations: false } });
+    expect(parseStatus({ state: "indexed", features: { vote: true, recommendations: true, chat: true } })).toEqual(status("indexed"));
+    expect(parseStatus({ state: "curation_finished", features: null })).toEqual({ state: "curation_finished", features: { vote: false, recommendations: false, chat: false } });
     expect(parseStatus({ state: "weird" })).toBeNull();
     expect(parseStatus(null)).toBeNull();
   });

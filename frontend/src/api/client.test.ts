@@ -17,7 +17,7 @@ describe("apiFetch (plan §3.1)", () => {
   afterEach(() => setApiBase(""));
 
   it("devuelve el JSON de una respuesta 2xx, incluido el 202 del POST", async () => {
-    await expect(apiFetch("/api/status")).resolves.toEqual({ state: "indexed", features: { vote: true, recommendations: true } });
+    await expect(apiFetch("/api/status")).resolves.toEqual({ state: "indexed", features: { vote: true, recommendations: true, chat: true } });
     const accepted = await apiFetch<{ message_id: string }>("/api/movies/573a139bf29313caabcf3d23/reviews", {
       method: "POST",
       body: JSON.stringify({ user_id: "usr_0042", rating: 4, comment: "Muy buena" }),

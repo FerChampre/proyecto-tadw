@@ -5,14 +5,19 @@ WORKDIR /src
 
 # Sin dependencias externas: no hay go.sum.
 COPY go.mod ./
-COPY cmd ./cmd
+COPY cmd/llm-adapter ./cmd/llm-adapter
 COPY internal ./internal
 # Solo el servicio: el benchmark (cmd/bench) no entra en la imagen.
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/llm-adapter ./cmd/llm-adapter
 
 FROM alpine:3.21
 
+RUN apk add --no-cache ca-certificates \
+  && adduser -D -u 10001 appuser
+
 COPY --from=builder /out/llm-adapter /usr/local/bin/llm-adapter
+
+USER appuser
 
 EXPOSE 8000
 

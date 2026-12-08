@@ -10,9 +10,12 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/catalog
 
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates \
+  && adduser -D -u 10001 appuser
 
 COPY --from=builder /out/catalog-api /usr/local/bin/catalog-api
+
+USER appuser
 
 EXPOSE 8000
 

@@ -278,7 +278,7 @@ func TestStatusUsersAndGenres(t *testing.T) {
 	tracker := state.NewTracker()
 	router := newTestRouter(t, tracker, nil, nil, nil, nil)
 
-	checkStatus := func(wantState string, wantVote, wantRecs bool) {
+	checkStatus := func(wantState string, wantVote, wantRecs, wantChat bool) {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
@@ -298,18 +298,18 @@ func TestStatusUsersAndGenres(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("unmarshal status: %v", err)
 		}
-		if body.State != wantState || body.Features.Vote != wantVote || body.Features.Recommendations != wantRecs {
-			t.Fatalf("got %+v, want state=%s vote=%v recs=%v", body, wantState, wantVote, wantRecs)
+		if body.State != wantState || body.Features.Vote != wantVote || body.Features.Recommendations != wantRecs || body.Features.Chat != wantChat {
+			t.Fatalf("got %+v, want state=%s vote=%v recs=%v chat=%v", body, wantState, wantVote, wantRecs, wantChat)
 		}
 	}
 
-	checkStatus("initializing", false, false)
+	checkStatus("initializing", false, false, false)
 	tracker.Apply("1", state.CurationStarted)
-	checkStatus("curation_started", false, false)
+	checkStatus("curation_started", false, false, false)
 	tracker.Apply("2", state.CurationFinished)
-	checkStatus("curation_finished", true, false)
+	checkStatus("curation_finished", true, false, false)
 	tracker.Apply("3", state.Indexed)
-	checkStatus("indexed", true, true)
+	checkStatus("indexed", true, true, true)
 
 	// /api/users must never expose user_email.
 	rec := httptest.NewRecorder()
@@ -1125,13 +1125,13 @@ func TestChatEndpointContractsAndStatusSchemaUnchanged(t *testing.T) {
 	// Avanzar a indexed.
 	tracker.Apply("m2", state.Indexed)
 
-	// 2. GET /api/status conserva exactamente state + features.{vote,recommendations}.
+	// 2. GET /api/status expone state + features.{vote,recommendations,chat}.
 	recStatus := httptest.NewRecorder()
 	router.ServeHTTP(recStatus, httptest.NewRequest(http.MethodGet, "/api/status", nil))
 	var statusPayload map[string]any
 	_ = json.Unmarshal(recStatus.Body.Bytes(), &statusPayload)
 	features, _ := statusPayload["features"].(map[string]any)
-	if len(statusPayload) != 2 || len(features) != 2 || features["vote"] != true || features["recommendations"] != true {
+	if len(statusPayload) != 2 || len(features) != 3 || features["vote"] != true || features["recommendations"] != true || features["chat"] != true {
 		t.Fatalf("GET /api/status schema drifted: %v", statusPayload)
 	}
 

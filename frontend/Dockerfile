@@ -21,9 +21,13 @@ ENV BACKEND_URL=http://backend:8000 \
 # y deja el resultado en /etc/nginx/conf.d/ (reemplaza el default.conf de la imagen).
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
-# Se borran index.html y 50x.html de la imagen: solo se sirve lo que genera vite build.
-RUN rm -rf /usr/share/nginx/html/*
+# Se borran index.html y 50x.html de la imagen y se prepara nginx para correr sin root.
+RUN rm -rf /usr/share/nginx/html/* \
+    && sed -i 's|/run/nginx.pid|/tmp/nginx.pid|; /^user[[:space:]]/d' /etc/nginx/nginx.conf \
+    && mkdir -p /var/cache/nginx /var/log/nginx /etc/nginx/conf.d \
+    && chown -R nginx:nginx /var/cache/nginx /var/log/nginx /etc/nginx/conf.d
 COPY --from=build /app/dist /usr/share/nginx/html
+USER nginx
 EXPOSE 8000
 # 127.0.0.1 y no localhost: localhost puede resolver a ::1 y nginx escucha solo en IPv4.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \

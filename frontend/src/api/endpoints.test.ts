@@ -55,7 +55,7 @@ describe("endpoints: una función por ruta de 05 §1", () => {
 
   it("las 12 rutas devuelven la forma del contrato contra el backend simulado", async () => {
     const status = await getStatus();
-    expect(status.features).toEqual({ vote: true, recommendations: true });
+    expect(status.features).toEqual({ vote: true, recommendations: true, chat: true });
 
     const users = await getUsers();
     expect(users.items).toHaveLength(2000);

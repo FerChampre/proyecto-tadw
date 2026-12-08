@@ -373,3 +373,40 @@ func TestMongoErrorReturns503AndLogsJSON(t *testing.T) {
 		t.Fatalf("unexpected log entry: %v", logEntry)
 	}
 }
+
+func TestRouterNotFoundMethodNotAllowedAndPanicRecovery(t *testing.T) {
+	var logBuf bytes.Buffer
+	repo := &fakeCatalogRepo{
+		listMoviesFn: func(_ context.Context, _ repository.ListMoviesFilter) (repository.MoviesPage, error) {
+			panic("boom")
+		},
+	}
+	router := NewRouter(repo, state.NewTracker(), logging.New(&logBuf))
+
+	// Unknown route -> JSON 404 not_found.
+	rec404 := httptest.NewRecorder()
+	router.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/v1/unknown", nil))
+	if rec404.Code != http.StatusNotFound || !strings.Contains(rec404.Header().Get("Content-Type"), "application/json") ||
+		!strings.Contains(rec404.Body.String(), `"not_found"`) {
+		t.Fatalf("expected JSON 404 not_found, got %d ct=%q body=%s", rec404.Code, rec404.Header().Get("Content-Type"), rec404.Body.String())
+	}
+
+	// Unsupported HTTP method -> JSON 405 invalid_request with Allow: GET.
+	rec405 := httptest.NewRecorder()
+	router.ServeHTTP(rec405, httptest.NewRequest(http.MethodPost, "/v1/movies", nil))
+	if rec405.Code != http.StatusMethodNotAllowed || rec405.Header().Get("Allow") != http.MethodGet ||
+		!strings.Contains(rec405.Header().Get("Content-Type"), "application/json") ||
+		!strings.Contains(rec405.Body.String(), `"invalid_request"`) {
+		t.Fatalf("expected JSON 405 invalid_request Allow=GET, got %d allow=%q ct=%q body=%s", rec405.Code, rec405.Header().Get("Allow"), rec405.Header().Get("Content-Type"), rec405.Body.String())
+	}
+
+	// Handler panic -> JSON 500 internal_error and structured error log.
+	rec500 := httptest.NewRecorder()
+	router.ServeHTTP(rec500, httptest.NewRequest(http.MethodGet, "/v1/movies", nil))
+	if rec500.Code != http.StatusInternalServerError || !strings.Contains(rec500.Body.String(), `"internal_error"`) {
+		t.Fatalf("expected JSON 500 internal_error, got %d body=%s", rec500.Code, rec500.Body.String())
+	}
+	if !strings.Contains(logBuf.String(), "panic recovered in http handler") {
+		t.Fatalf("expected panic recovery log, got %q", logBuf.String())
+	}
+}

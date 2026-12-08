@@ -2,6 +2,7 @@ package repository
 
 import (
 	"reflect"
+	"regexp"
 	"testing"
 	"time"
 
@@ -17,8 +18,30 @@ func TestBuildListMoviesFilter(t *testing.T) {
 	}
 
 	filter := BuildListMoviesFilter("a+b.(c)*", "Sci-Fi")
-	if filter["genres"] != "Sci-Fi" {
-		t.Fatalf("expected exact genre Sci-Fi, got %v", filter["genres"])
+	genreFilter, ok := filter["genres"].(bson.M)
+	if !ok {
+		t.Fatalf("expected tolerant genre filter bson.M, got %T", filter["genres"])
+	}
+	genrePattern, ok := genreFilter["$regex"].(string)
+	if !ok {
+		t.Fatalf("expected genre $regex string, got %T", genreFilter["$regex"])
+	}
+	re := regexp.MustCompile(genrePattern)
+	for _, matching := range []string{"Sci-Fi", " Drama , Sci-Fi ", "Action|Sci-Fi", "Drama / Sci-Fi / Thriller"} {
+		if !re.MatchString(matching) {
+			t.Fatalf("expected genre regex %q to match %q", genrePattern, matching)
+		}
+	}
+	for _, nonMatching := range []string{"Sci-Fiction", "Comedy, Drama", "SciFi"} {
+		if re.MatchString(nonMatching) {
+			t.Fatalf("expected genre regex %q NOT to match %q", genrePattern, nonMatching)
+		}
+	}
+
+	musicFilter := BuildListMoviesFilter("", "Music")["genres"].(bson.M)["$regex"].(string)
+	musicRe := regexp.MustCompile(musicFilter)
+	if !musicRe.MatchString("Documentary | Music") || musicRe.MatchString("Documentary, Musical") {
+		t.Fatalf("unexpected Music boundary matching for %q", musicFilter)
 	}
 	titleFilter, ok := filter["title"].(bson.M)
 	if !ok {

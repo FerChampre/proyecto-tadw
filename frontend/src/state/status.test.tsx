@@ -25,6 +25,8 @@ function StatusProbe() {
       <dd data-testid="vote">{String(features.vote)}</dd>
       <dt>recommendations</dt>
       <dd data-testid="recommendations">{String(features.recommendations)}</dd>
+      <dt>chat</dt>
+      <dd data-testid="chat">{String(features.chat)}</dd>
       <dt>connection</dt>
       <dd data-testid="connection">{String(connectionError)}</dd>
     </dl>
@@ -70,6 +72,7 @@ describe("estado del sistema (spec §5)", () => {
     expect(screen.getByTestId("state")).toHaveTextContent("curation_started");
     expect(screen.getByTestId("vote")).toHaveTextContent("false");
     expect(screen.getByTestId("recommendations")).toHaveTextContent("false");
+    expect(screen.getByTestId("chat")).toHaveTextContent("false");
 
     renderWithProviders("/");
     expect(await within(banner()).findByText(STATUS_BANNER_TEXT.curation_started!)).toBeInTheDocument();
@@ -107,6 +110,7 @@ describe("estado del sistema (spec §5)", () => {
   it("E4: warm start (indexed desde la primera consulta): sin banda ni avisos breves", async () => {
     renderWithProviders(<StatusProbe />);
     await waitFor(() => expect(screen.getByTestId("recommendations")).toHaveTextContent("true"));
+    expect(screen.getByTestId("chat")).toHaveTextContent("true");
     expect(screen.getByTestId("vote")).toHaveTextContent("true");
 
     renderWithProviders("/", { config: { statusSlowMs: 30 } });

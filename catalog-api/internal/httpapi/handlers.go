@@ -26,6 +26,10 @@ func (apiServer *server) handleHealth(writer http.ResponseWriter, _ *http.Reques
 	writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func (apiServer *server) handleNotFound(writer http.ResponseWriter, _ *http.Request) {
+	writeError(writer, http.StatusNotFound, ErrCodeNotFound, "route not found", nil)
+}
+
 func (apiServer *server) handleMovies(writer http.ResponseWriter, request *http.Request) {
 	query := request.URL.Query()
 	if query.Has("ids") {

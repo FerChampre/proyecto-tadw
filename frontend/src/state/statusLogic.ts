@@ -17,7 +17,11 @@ export function parseStatus(raw: unknown): StatusResponse | null {
   if (!isSystemState(state)) return null;
   return {
     state,
-    features: { vote: features?.vote === true, recommendations: features?.recommendations === true },
+    features: {
+      vote: features?.vote === true,
+      recommendations: features?.recommendations === true,
+      chat: features?.chat === true,
+    },
   };
 }
 

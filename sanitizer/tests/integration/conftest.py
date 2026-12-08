@@ -84,8 +84,8 @@ def _definitions() -> dict[str, Any]:
 
 
 @pytest.fixture(scope="session")
-def rabbit_uri() -> Generator[str]:
-    """URI AMQP del broker, con la topología de `rabbitmq/definitions.json` ya cargada."""
+def rabbit_uris() -> Generator[tuple[str, str]]:
+    """URIs AMQP (`app` de producción y admin solo para resetear el stream en tests)."""
     container = (
         DockerContainer("rabbitmq:4")
         .with_exposed_ports(5672)
@@ -101,6 +101,7 @@ def rabbit_uri() -> Generator[str]:
         host = container.get_container_host_ip()
         port = container.get_exposed_port(5672)
         uri = f"amqp://{AMQP_USER}:{AMQP_PASSWORD}@{host}:{port}/"
+        admin_uri = f"amqp://test_admin:test_admin@{host}:{port}/"
 
         def ready() -> None:
             # Que el usuario `app` conecte y exista el stream prueba que las
@@ -112,19 +113,33 @@ def rabbit_uri() -> Generator[str]:
                 connection.close()
 
         _wait_until(ready, "rabbitmq")
-        yield uri
+        for cmd in (
+            ["rabbitmqctl", "add_user", "test_admin", "test_admin"],
+            ["rabbitmqctl", "set_permissions", "-p", "/", "test_admin", ".*", ".*", ".*"],
+        ):
+            exit_code, output = container.exec(cmd)
+            if exit_code != 0:
+                raise RuntimeError(f"falló {cmd!r}: {output.decode(errors='replace')}")
+        yield uri, admin_uri
+
+
+@pytest.fixture(scope="session")
+def rabbit_uri(rabbit_uris: tuple[str, str]) -> str:
+    """URI AMQP del usuario `app` tal como corre en producción."""
+    return rabbit_uris[0]
 
 
 @pytest.fixture
-def clean_broker(rabbit_uri: str) -> str:
-    """Deja el broker limpio y devuelve el URI AMQP.
+def clean_broker(rabbit_uris: tuple[str, str]) -> str:
+    """Deja el broker limpio y devuelve el URI AMQP de `app`.
 
     Vacía las colas quorum (de trabajo y DLQ) y recrea `system.state` con los argumentos
-    de `definitions.json`: un stream no se puede vaciar con `purge`. Es la única vez que
-    algo declara topología, y es solo para tests.
+    de `definitions.json`: un stream no se puede vaciar con `purge`, y `app` no tiene
+    permiso `configure`, así que la recreación usa el usuario efímero de test.
     """
+    app_uri, admin_uri = rabbit_uris
     queues = _definitions()["queues"]
-    connection = pika.BlockingConnection(pika.URLParameters(rabbit_uri))
+    connection = pika.BlockingConnection(pika.URLParameters(admin_uri))
     try:
         channel = connection.channel()
         for queue in queues:
@@ -140,4 +155,4 @@ def clean_broker(rabbit_uri: str) -> str:
                 channel.queue_purge(queue["name"])
     finally:
         connection.close()
-    return rabbit_uri
+    return app_uri

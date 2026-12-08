@@ -19,6 +19,7 @@ export function isSystemState(value: unknown): value is SystemState {
 export interface Features {
   vote: boolean;
   recommendations: boolean;
+  chat: boolean;
 }
 
 export interface StatusResponse {

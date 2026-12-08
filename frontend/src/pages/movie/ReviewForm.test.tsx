@@ -274,7 +274,7 @@ describe("formulario de reseña (spec §9)", () => {
     // formulario no se puede enviar así; se fuerza para comprobar qué se ve).
     mockBackend.setSystemState("curation_started");
     act(() => {
-      queryClient.setQueryData(queryKeys.status, { state: "curation_started", features: { vote: false, recommendations: false } });
+      queryClient.setQueryData(queryKeys.status, { state: "curation_started", features: { vote: false, recommendations: false, chat: false } });
     });
     release();
     expect(await within(formSection()).findByText(VOTE_DISABLED_TEXT)).toBeInTheDocument();

@@ -16,7 +16,7 @@ const post = (movieId: string, body: unknown) =>
 describe("mockBackend", () => {
   it("status: features sale del estado", async () => {
     mockBackend.setSystemState("curation_finished");
-    expect((await call("/api/status")).body).toEqual({ state: "curation_finished", features: { vote: true, recommendations: false } });
+    expect((await call("/api/status")).body).toEqual({ state: "curation_finished", features: { vote: true, recommendations: false, chat: false } });
   });
 
   it("§12.1: en POST, recomendaciones y similares el estado se valida antes que los datos", async () => {

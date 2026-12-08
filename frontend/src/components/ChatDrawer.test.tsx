@@ -1,7 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { findMovie, IDS, toSummary } from "../test/fixtures";
-import { mockBackend } from "../test/mockBackend";
+import { mockBackend, server } from "../test/mockBackend";
 import { renderWithProviders } from "../test/render";
 
 describe("ChatDrawer desde el Header", () => {
@@ -86,6 +87,7 @@ describe("ChatDrawer desde el Header", () => {
 
     const closeBtn = within(dialog).getByRole("button", { name: "Cerrar asistente" });
     const input = within(dialog).getByRole("textbox");
+    await waitFor(() => expect(input).toHaveFocus());
 
     // Desde el primer foco (botón cerrar), Shift+Tab salta al último elemento enfocable (el textarea, ya que Enviar está deshabilitado).
     closeBtn.focus();
@@ -129,5 +131,21 @@ describe("ChatDrawer desde el Header", () => {
     const dialog = screen.getByRole("dialog", { name: "Asistente cinéfilo" });
     expect(within(dialog).getByRole("button", { name: "Recomendame ciencia ficción de los 90 con un giro inesperado" })).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Recomendame algo según mis gustos" })).toBeInTheDocument();
+  });
+
+  it("habilita el asistente según features.chat y no según features.recommendations", async () => {
+    server.use(
+      http.get("/api/status", () =>
+        HttpResponse.json({
+          state: "indexed",
+          features: { vote: true, recommendations: false, chat: true },
+        }),
+      ),
+    );
+    const { user } = renderWithProviders("/");
+    await user.click(await screen.findByRole("button", { name: "Asistente" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Asistente cinéfilo" });
+    expect(within(dialog).getByRole("textbox")).toBeEnabled();
   });
 });
