@@ -54,14 +54,14 @@ func BuildReviewSubmittedMessage(event ReviewSubmittedEvent, emittedAt time.Time
 		MessageID:     event.MessageID,
 		SchemaVersion: reviewSubmittedSchemaVer,
 		EmittedBy:     backendServiceName,
-		EmittedAt:     emittedAt.UTC().Format(time.RFC3339),
+		EmittedAt:     emittedAt.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
 		MovieID:       event.MovieID,
 		UserID:        event.UserID,
 		UserName:      event.UserName,
 		UserEmail:     event.UserEmail,
 		Rating:        event.Rating,
 		Comment:       event.Comment,
-		SubmittedAt:   event.SubmittedAt.UTC().Format(time.RFC3339),
+		SubmittedAt:   event.SubmittedAt.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
 	}
 	return json.Marshal(payload)
 }

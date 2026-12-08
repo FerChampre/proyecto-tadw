@@ -119,6 +119,58 @@ func TestBuildReviewSubmittedMessage(t *testing.T) {
 	}
 }
 
+func TestBuildReviewSubmittedMessageMillisecondPrecision(t *testing.T) {
+	tz := time.FixedZone("ART", -3*3600)
+	first := time.Date(2026, 12, 5, 18, 30, 0, 123_456_789, tz)
+	second := time.Date(2026, 12, 5, 18, 30, 0, 456_789_000, tz)
+
+	raw1, err := BuildReviewSubmittedMessage(ReviewSubmittedEvent{
+		MessageID:   "m1",
+		MovieID:     "573a13a4f29313caabd10527",
+		UserID:      "usr_0042",
+		UserName:    "Ana Perez",
+		UserEmail:   "ana@example.com",
+		Rating:      4,
+		Comment:     "First",
+		SubmittedAt: first,
+	}, first)
+	if err != nil {
+		t.Fatalf("marshal first: %v", err)
+	}
+
+	raw2, err := BuildReviewSubmittedMessage(ReviewSubmittedEvent{
+		MessageID:   "m2",
+		MovieID:     "573a13a4f29313caabd10527",
+		UserID:      "usr_0042",
+		UserName:    "Ana Perez",
+		UserEmail:   "ana@example.com",
+		Rating:      5,
+		Comment:     "Second",
+		SubmittedAt: second,
+	}, second)
+	if err != nil {
+		t.Fatalf("marshal second: %v", err)
+	}
+
+	var decoded1, decoded2 map[string]any
+	if err := json.Unmarshal(raw1, &decoded1); err != nil {
+		t.Fatalf("unmarshal first: %v", err)
+	}
+	if err := json.Unmarshal(raw2, &decoded2); err != nil {
+		t.Fatalf("unmarshal second: %v", err)
+	}
+
+	if decoded1["submitted_at"] != "2026-12-05T21:30:00.123Z" || decoded1["emitted_at"] != "2026-12-05T21:30:00.123Z" {
+		t.Fatalf("expected truncated millisecond UTC timestamps, got submitted_at=%v emitted_at=%v", decoded1["submitted_at"], decoded1["emitted_at"])
+	}
+	if decoded2["submitted_at"] != "2026-12-05T21:30:00.456Z" {
+		t.Fatalf("expected second submitted_at .456Z, got %v", decoded2["submitted_at"])
+	}
+	if decoded1["submitted_at"] == decoded2["submitted_at"] {
+		t.Fatalf("expected sub-second events to remain distinct")
+	}
+}
+
 func TestAMQPReviewSubmittedPublisherUnreachableBroker(t *testing.T) {
 	publisher := NewAMQPReviewSubmittedPublisher("amqp://app:app@127.0.0.1:1/", 200*time.Millisecond)
 	defer publisher.Close()

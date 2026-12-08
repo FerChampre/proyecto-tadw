@@ -49,8 +49,22 @@ func BuildUpsertReviewPipeline(input ReviewUpsertInput) mongo.Pipeline {
 	return mongo.Pipeline{replaceStage}
 }
 
+type storedReviewState struct {
+	Date   *bson.DateTime `bson:"date"`
+	Rating int            `bson:"rating"`
+}
+
+// IsStoredReviewCurrent reports whether the persisted MongoDB review matches input's timestamp and rating.
+func IsStoredReviewCurrent(storedDate *bson.DateTime, storedRating int, input ReviewUpsertInput) bool {
+	if storedDate == nil {
+		return false
+	}
+	return *storedDate == bson.NewDateTimeFromTime(input.SubmittedAt.UTC()) && storedRating == input.Rating
+}
+
 // UpsertReview atomically inserts or updates a review by (user_id, movie_id),
-// returning true only if a document was inserted or modified.
+// returning true whenever the resulting persisted review matches input (so redeliveries after
+// a crash before broker publish confirmation still emit review.stored).
 func (repo *MongoRepository) UpsertReview(ctx context.Context, input ReviewUpsertInput) (bool, error) {
 	queryCtx, cancel := repo.withTimeout(ctx)
 	defer cancel()
@@ -60,11 +74,15 @@ func (repo *MongoRepository) UpsertReview(ctx context.Context, input ReviewUpser
 		{Key: "movie_id", Value: input.MovieID},
 	}
 	pipeline := BuildUpsertReviewPipeline(input)
+	opts := options.FindOneAndUpdate().
+		SetUpsert(true).
+		SetReturnDocument(options.After).
+		SetProjection(bson.D{{Key: "date", Value: 1}, {Key: "rating", Value: 1}})
 
-	updateResult, err := repo.reviews.UpdateOne(queryCtx, filter, pipeline, options.UpdateOne().SetUpsert(true))
-	if err != nil {
+	var after storedReviewState
+	if err := repo.reviews.FindOneAndUpdate(queryCtx, filter, pipeline, opts).Decode(&after); err != nil {
 		return false, err
 	}
 
-	return updateResult.UpsertedCount > 0 || updateResult.ModifiedCount > 0, nil
+	return IsStoredReviewCurrent(after.Date, after.Rating, input), nil
 }
