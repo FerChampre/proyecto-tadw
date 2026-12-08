@@ -614,4 +614,10 @@ func TestChatFallbackGeminiAOllamaY503(t *testing.T) {
 	if code, _ := errorField(t, p503); r503.StatusCode != 503 || code != "dependency_unavailable" || r503.Header.Get("Retry-After") == "" {
 		t.Fatalf("status=%d header=%q payload=%v", r503.StatusCode, r503.Header.Get("Retry-After"), p503)
 	}
+
+	eUnreadable := newEnv(t, &capture{chatErr: fmt.Errorf("%w: json roto", provider.ErrUnreadable)}, 20)
+	rUnr, pUnr := eUnreadable.postChat(t, `{"messages":[{"role":"user","content":"hola"}]}`)
+	if code, _ := errorField(t, pUnr); rUnr.StatusCode != 503 || code != "dependency_unavailable" || rUnr.Header.Get("Retry-After") == "" {
+		t.Fatalf("unreadable should map to 503: status=%d header=%q payload=%v", rUnr.StatusCode, rUnr.Header.Get("Retry-After"), pUnr)
+	}
 }

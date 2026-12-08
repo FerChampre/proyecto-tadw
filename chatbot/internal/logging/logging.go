@@ -14,7 +14,7 @@ func New(out io.Writer) *slog.Logger {
 		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 			switch a.Key {
 			case slog.TimeKey:
-				return slog.String("ts", a.Value.Time().UTC().Format(time.RFC3339Nano))
+				return slog.String("ts", a.Value.Time().UTC().Format(time.RFC3339))
 			case slog.LevelKey:
 				return slog.String("level", strings.ToLower(a.Value.String()))
 			case slog.MessageKey:

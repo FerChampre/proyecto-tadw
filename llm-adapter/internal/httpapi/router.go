@@ -153,8 +153,8 @@ func (h *handler) chatTurn(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) handleModelError(w http.ResponseWriter, r *http.Request, attrs []any, err error) {
 	switch {
-	case errors.Is(err, provider.ErrUnavailable):
-		h.logger.Warn("el modelo no está disponible: 503", append(attrs, "err", err.Error())...)
+	case errors.Is(err, provider.ErrUnavailable) || errors.Is(err, provider.ErrUnreadable):
+		h.logger.Warn("el modelo no está disponible o devolvió salida ilegible: 503", append(attrs, "err", err.Error())...)
 		writeError(w, http.StatusServiceUnavailable, codeDependencyUnavailable,
 			"El modelo no respondió a tiempo o no está disponible.", nil)
 	case r.Context().Err() != nil:
