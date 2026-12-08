@@ -89,11 +89,6 @@ export function formatCount(value: number | null | undefined, locale: string): s
   return typeof value === "number" && Number.isFinite(value) ? numberFormat(locale).format(value) : null;
 }
 
-/** Cantidad con su sustantivo: `1` → `"1 reseña"`, `19145` → `"19.145 títulos"`. */
-export function formatQuantity(count: number, singular: string, plural: string, locale: string): string {
-  return `${formatCount(count, locale) ?? String(count)} ${count === 1 ? singular : plural}`;
-}
-
 /** Cantidad de páginas: ⌈total / tamaño⌉, como mínimo 1 (spec §7). */
 export function totalPages(total: number, pageSize: number): number {
   if (!Number.isFinite(total) || total <= 0 || pageSize <= 0) return 1;

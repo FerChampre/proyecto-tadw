@@ -122,6 +122,11 @@ export const recommendationsShape = object({
 
 export const similarShape = itemsOf(scoredMovieShape);
 
+export const chatResponseShape = object({
+  reply: nonEmptyString,
+  movies: arrayOf(movieSummaryShape),
+});
+
 export const reviewAcceptedShape = object({ message_id: uuid });
 
 /** `AuditRecord` (01 §4). `category` y `action` abiertos: `/audit` muestra un código desconocido tal cual. */

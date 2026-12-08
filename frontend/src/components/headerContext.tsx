@@ -21,7 +21,6 @@ interface HeaderContextValue {
   registerPendingSearch: (take: (() => string | null) | null) => void;
   takePendingSearch: () => string | null;
   chatOpen: boolean;
-  openChat: () => void;
   closeChat: () => void;
   toggleChat: () => void;
 }
@@ -37,12 +36,11 @@ export function HeaderProvider({ children }: { children: ReactNode }) {
     pendingSearch.current = take;
   }, []);
   const takePendingSearch = useCallback(() => pendingSearch.current?.() ?? null, []);
-  const openChat = useCallback(() => setChatOpen(true), []);
   const closeChat = useCallback(() => setChatOpen(false), []);
   const toggleChat = useCallback(() => setChatOpen((open) => !open), []);
   const value = useMemo(
-    () => ({ overlayCount, setOverlay, registerPendingSearch, takePendingSearch, chatOpen, openChat, closeChat, toggleChat }),
-    [overlayCount, setOverlay, registerPendingSearch, takePendingSearch, chatOpen, openChat, closeChat, toggleChat],
+    () => ({ overlayCount, setOverlay, registerPendingSearch, takePendingSearch, chatOpen, closeChat, toggleChat }),
+    [overlayCount, setOverlay, registerPendingSearch, takePendingSearch, chatOpen, closeChat, toggleChat],
   );
   return <HeaderContext.Provider value={value}>{children}</HeaderContext.Provider>;
 }
@@ -55,7 +53,6 @@ export function useChatDrawer() {
   const ctx = useContext(HeaderContext);
   return {
     chatOpen: ctx?.chatOpen ?? false,
-    openChat: ctx?.openChat ?? noop,
     closeChat: ctx?.closeChat ?? noop,
     toggleChat: ctx?.toggleChat ?? noop,
   };

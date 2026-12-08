@@ -7,7 +7,7 @@ import { TEST_USER_ID } from "./support/env";
 import { expectNotReady, findFixedMovie, MISSING_ID } from "./support/fixtures";
 import { catchApiError, eventually } from "./support/http";
 import { lastObserved } from "./support/observe";
-import { publicReviewShape, reviewAcceptedShape } from "./support/schemas";
+import { publicReviewShape, reviewAcceptedShape, userReviewShape } from "./support/schemas";
 import { expectShape } from "./support/shape";
 
 /**
@@ -75,8 +75,11 @@ describe("Reseña de punta a punta (spec §9, §14)", () => {
       expect(forMovie.items.filter((item) => item.user_id === TEST_USER_ID)).toEqual([review]);
 
       // En "Mis reseñas" es la primera: es la más reciente del usuario.
+      // `GET /api/users/{id}/reviews` hidrata `movie` (`UserReview`), a diferencia de `PublicReview`.
       const mine = await getUserReviews(TEST_USER_ID, { pageSize: 5 });
-      expect(mine.items[0], `GET /api/users/${TEST_USER_ID}/reviews`).toEqual(review);
+      expectShape(mine.items[0], userReviewShape, `GET /api/users/${TEST_USER_ID}/reviews[0]`);
+      expect(mine.items[0], `GET /api/users/${TEST_USER_ID}/reviews`).toMatchObject(review);
+      expect(mine.items[0]?.movie?.id, "película hidratada en UserReview").toBe(movie.id);
 
       published = review;
     },

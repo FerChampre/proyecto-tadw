@@ -125,9 +125,9 @@ services:
       AUDITOR_URL: http://auditor:8000
       AUDITOR_TIMEOUT_S: "5"
       TRANSLATOR_URL: http://translator:8000
-      TRANSLATOR_TIMEOUT_S: "25"
+      TRANSLATOR_TIMEOUT_S: "55"
       CHATBOT_URL: http://chatbot:8000
-      CHATBOT_TIMEOUT_S: "25"
+      CHATBOT_TIMEOUT_S: "45"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -240,7 +240,7 @@ services:
     environment:
       <<: *llm-batch
       LLM_ADAPTER_URL: http://llm-adapter:8000
-      LLM_ADAPTER_TIMEOUT_S: "60"
+      LLM_ADAPTER_TIMEOUT_S: "48"
       TRANSLATION_MAX_ITEMS: "100"
       CACHE_DB_PATH: /data/cache/translations.db
       CACHE_MAX_ENTRIES: "50000"
@@ -261,7 +261,7 @@ services:
       RECOMMENDER_URL: http://recommender:8000
       RECOMMENDER_TIMEOUT_S: "5"
       LLM_ADAPTER_URL: http://llm-adapter:8000
-      LLM_ADAPTER_TIMEOUT_S: "22"
+      LLM_ADAPTER_TIMEOUT_S: "35"
     depends_on:
       catalog-api:
         condition: service_started

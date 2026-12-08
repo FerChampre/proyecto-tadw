@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createFormat } from "../i18n/format";
 import { LOCALES } from "../i18n/lang";
-import { formatCount, formatDateTime, formatQuantity, formatRating, formatReleased, formatReviewDate, formatRuntime, totalPages } from "./format";
+import { formatCount, formatDateTime, formatRating, formatReleased, formatReviewDate, formatRuntime, totalPages } from "./format";
 
 const AR = "America/Argentina/Buenos_Aires";
 const ES = LOCALES.es;
@@ -63,12 +63,6 @@ describe("números (es-AR)", () => {
     expect(formatCount(null, ES)).toBeNull();
   });
 
-  it("cantidad con su sustantivo en singular o plural", () => {
-    expect(formatQuantity(1, "reseña", "reseñas", ES)).toBe("1 reseña");
-    expect(formatQuantity(0, "reseña", "reseñas", ES)).toBe("0 reseñas");
-    expect(formatQuantity(19145, "título", "títulos", ES)).toBe("19.145 títulos");
-  });
-
   it("totalPages = ⌈total / tamaño⌉, como mínimo 1", () => {
     expect(totalPages(25, 10)).toBe(3);
     expect(totalPages(24, 24)).toBe(1);
@@ -108,7 +102,6 @@ describe("L10: los mismos datos con el formato de cada idioma (spec §3.4)", () 
     expect(formatRating(8, EN)).toBe("8.0");
     expect(formatCount(14245, EN)).toBe("14,245");
     expect(formatCount(14245, ES)).toBe("14.245");
-    expect(formatQuantity(2, "review", "reviews", EN)).toBe("2 reviews");
   });
 
   it("useFormat/createFormat atan las funciones al idioma", () => {

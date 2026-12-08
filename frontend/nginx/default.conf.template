@@ -56,7 +56,7 @@ server {
         proxy_pass $backend;
         proxy_http_version 1.1;
         proxy_connect_timeout 5s;
-        proxy_read_timeout 30s;
+        proxy_read_timeout 70s;
         # proxy_intercept_errors queda apagado: los 4xx y 5xx del backend pasan sin
         # cambios (N5). Solo el 502 y el 504 que genera nginx cuando no alcanza al
         # backend se convierten en el 503 en JSON (N2, F8).
