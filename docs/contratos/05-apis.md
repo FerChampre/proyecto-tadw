@@ -140,7 +140,7 @@ Respuesta `200`: un resultado por cada `id`, en cualquier orden.
 ```
 
 - **El adaptador valida la salida del modelo:** `rating` entero de 1 a 5 y `justification` no vacía. Al modelo remoto (Gemini) le pide la justificación en inglés, como todos los textos de los datos, pero no valida el idioma; si pasa de 300 caracteres, la recorta. Al modelo local no le pide justificación: las reseñas que resuelve vuelven con el texto fijo "Rating inferred by local model based on review tone; without justification.". Si el modelo devuelve algo inválido para una reseña, esa reseña vuelve con `error: "invalid_output"`. El adaptador no decide nada sobre los datos: es el sanitizador el que, al leer ese resultado, elimina la reseña ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3).
-- Si el proveedor no responde dentro de `LLM_TIMEOUT_S`, el pedido completo responde `503 dependency_unavailable`.
+- Si el proveedor no responde dentro de `LLM_TIMEOUT_S`, rechaza la conexión o responde un error 5xx, el pedido completo responde `503 dependency_unavailable`. **La falta de disponibilidad nunca vuelve como `invalid_output`**, que queda solo para las salidas del modelo que no sirven: si para alguna reseña no queda ningún modelo que pueda responder (por ejemplo, el modelo local cuando tiene que resolver las que el remoto dejó inválidas), el pedido completo es `503`, aunque las demás ya estén resueltas. Así el sanitizador reintenta el lote en vez de eliminar esas reseñas ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3, regla 8).
 
 **Configuración:**
 

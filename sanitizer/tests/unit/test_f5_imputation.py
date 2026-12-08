@@ -3,8 +3,10 @@
 F5.7 (503 del adaptador) se prueba en el cliente (T18) y en integración (T23).
 """
 
+import logging
 from datetime import UTC, datetime
 
+import pytest
 from bson import ObjectId
 
 from sanitizer.model import Action, Category
@@ -17,6 +19,8 @@ M1 = ObjectId("573a13a4f29313caabd10001")
 R1 = ObjectId("6af3753e68313c9a2da20001")
 R2 = ObjectId("6af3753e68313c9a2da20002")
 R3 = ObjectId("6af3753e68313c9a2da20003")
+R4 = ObjectId("6af3753e68313c9a2da20004")
+R5 = ObjectId("6af3753e68313c9a2da20005")
 JUST = "Elogia el guion y las actuaciones."
 
 
@@ -167,3 +171,55 @@ def test_idempotencia() -> None:
         (R1, 4, "llm")
     ]
     assert select(after) == select(Snapshot(movies=[], reviews=[]))
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_cada_resena_eliminada_por_salida_invalida_loguea_warn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    reviews = [review(R1, None), review(R2, 999), review(R3, None), review(R4, 0), review(R5, None)]
+    response = [
+        {"id": str(R1), "rating": None, "justification": None, "error": "invalid_output"},
+        # R2 falta en la respuesta.
+        {"id": str(R3), "rating": 7, "justification": JUST, "error": None},
+        {"id": str(R4), "rating": 3, "justification": "  ", "error": None},
+        ok(R5, 4),
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="sanitizer.phases.f5_imputation"):
+        changes = to_changes(reviews, response)
+
+    assert [c.kind for c in changes] == ["delete"] * 4 + ["set"]
+    # Uno por reseña eliminada, en el orden del lote; ninguno por la imputada.
+    assert [
+        (r.review_id, r.reason, r.category, r.phase)  # type: ignore[attr-defined]
+        for r in _warnings(caplog)
+    ] == [
+        (str(R1), "invalid_output", "missing_rating", "F5"),
+        (str(R2), "missing_from_response", "rating_out_of_range", "F5"),
+        (str(R3), "invalid_rating", "missing_rating", "F5"),
+        (str(R4), "missing_justification", "rating_out_of_range", "F5"),
+    ]
+    # Sin el texto de la reseña.
+    assert all("engaging" not in r.getMessage() for r in _warnings(caplog))
+
+
+def test_una_respuesta_valida_no_loguea_warn(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="sanitizer.phases.f5_imputation"):
+        to_changes([review(R1, None), review(R2, 999)], [ok(R1, 4), ok(R2, 2)])
+
+    assert _warnings(caplog) == []
+
+
+def test_las_eliminadas_sin_texto_no_son_salida_invalida_del_llm(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # F5.6: se eliminan sin llamar al LLM; quedan en el conteo de la fase, no en este warn.
+    with caplog.at_level(logging.WARNING, logger="sanitizer.phases.f5_imputation"):
+        selection = select(Snapshot(movies=[], reviews=[review(R1, 6, comment="...")]))
+
+    assert len(selection.without_text) == 1
+    assert _warnings(caplog) == []

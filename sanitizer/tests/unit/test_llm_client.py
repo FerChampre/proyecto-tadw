@@ -10,7 +10,7 @@ from sanitizer.infra.llm_client import LlmAdapterError, LlmClient
 from tests.support.fake_llm import DEFAULT_JUSTIFICATION, FakeLLM, default_rating
 
 
-def _config(fake: FakeLLM, **overrides: float) -> Config:
+def _config(fake: FakeLLM, **overrides: float | str) -> Config:
     base = Config(
         mongo_uri="mongodb://unused/db",
         mongo_timeout_s=1,
@@ -77,29 +77,38 @@ def test_el_cuerpo_enviado_tiene_el_formato_del_contrato(
     ]
 
 
-def test_F5_7_reintenta_los_503_y_devuelve_la_respuesta(
-    client: LlmClient, fake_llm: FakeLLM, sleeps: list[float]
+def test_F5_7_reintenta_los_503_cada_5_s_y_devuelve_la_respuesta(
+    client: LlmClient, fake_llm: FakeLLM, sleeps: list[float], caplog: pytest.LogCaptureFixture
 ) -> None:
+    fake_llm.set_invalid_output("b")
     fake_llm.fail_with_503(3)
 
-    items = client.infer([("a", "texto")])
+    with caplog.at_level(logging.WARNING):
+        items = client.infer([("a", "texto"), ("b", "otro")])
 
-    assert [i["id"] for i in items] == ["a"]
+    # Recién cuando el adaptador responde se devuelve la respuesta, con el invalid_output
+    # tal cual: decidir qué se elimina es de F5.
+    assert [(i["id"], i["error"]) for i in items] == [("a", None), ("b", "invalid_output")]
     assert fake_llm.call_count == 4
-    assert sleeps == [1, 2, 4]  # backoff, sin esperar de verdad
-    # Siempre se reenvía el mismo lote.
+    assert sleeps == [5, 5, 5]  # espera fija, sin esperar de verdad
+    # Siempre se reenvía el mismo lote: no avanza ni se descarta.
     assert all(body == fake_llm.requests[0] for body in fake_llm.requests)
+    retries = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.wait_s for r in retries] == [5, 5, 5]  # type: ignore[attr-defined]
 
 
-def test_F5_7_el_backoff_tiene_tope(fake_llm: FakeLLM, sleeps: list[float]) -> None:
-    fake_llm.fail_with_503(5)
-    llm = LlmClient(_config(fake_llm, retry_max_backoff_s=3), sleep=sleeps.append)
+def test_F5_7_el_503_espera_siempre_lo_mismo_sin_tope_ni_crecimiento(
+    fake_llm: FakeLLM, sleeps: list[float]
+) -> None:
+    fake_llm.fail_with_503(8)
+    config = _config(fake_llm, llm_adapter_retry_s=2, retry_max_backoff_s=1)
+    llm = LlmClient(config, sleep=sleeps.append)
     try:
         llm.infer([("a", "t")])
     finally:
         llm.close()
 
-    assert sleeps == [1, 2, 3, 3, 3]
+    assert sleeps == [2] * 8
 
 
 def test_un_timeout_se_reintenta(
@@ -119,26 +128,46 @@ def test_un_timeout_se_reintenta(
     assert any(r.levelno == logging.WARNING for r in caplog.records)
 
 
-def test_un_error_de_red_se_reintenta(sleeps: list[float], fake_llm: FakeLLM) -> None:
-    # Puerto sin nadie escuchando: la conexión se rechaza siempre. Cortamos tras 3 esperas.
+def _sleeps_until_stop(sleeps: list[float], stop_after: int):
+    """`sleep` que anota la espera y corta el reintento sin fin tras `stop_after` esperas."""
+
     class Stop(Exception):
         pass
 
     def sleep(seconds: float) -> None:
         sleeps.append(seconds)
-        if len(sleeps) == 3:
+        if len(sleeps) == stop_after:
             raise Stop
 
+    return sleep, Stop
+
+
+def test_un_error_de_red_se_reintenta_con_backoff(sleeps: list[float], fake_llm: FakeLLM) -> None:
+    # Puerto sin nadie escuchando: la conexión se rechaza siempre. Cortamos tras 3 esperas.
+    sleep, stop = _sleeps_until_stop(sleeps, 3)
     llm = LlmClient(
         dataclasses.replace(_config(fake_llm), llm_adapter_url="http://127.0.0.1:1"), sleep=sleep
     )
     try:
-        with pytest.raises(Stop):
+        with pytest.raises(stop):
             llm.infer([("a", "t")])
     finally:
         llm.close()
 
-    assert sleeps == [1, 2, 4]
+    assert sleeps == [1, 2, 4]  # backoff exponencial: la espera fija es solo para el 503
+
+
+def test_el_backoff_de_un_error_de_red_tiene_tope(sleeps: list[float], fake_llm: FakeLLM) -> None:
+    sleep, stop = _sleeps_until_stop(sleeps, 5)
+    config = _config(fake_llm, llm_adapter_url="http://127.0.0.1:1", retry_max_backoff_s=3)
+    llm = LlmClient(config, sleep=sleep)
+    try:
+        with pytest.raises(stop):
+            llm.infer([("a", "t")])
+    finally:
+        llm.close()
+
+    assert sleeps == [1, 2, 3, 3, 3]
 
 
 @pytest.mark.parametrize("status", [400, 500])

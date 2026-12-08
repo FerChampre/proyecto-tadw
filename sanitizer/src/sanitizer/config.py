@@ -53,6 +53,8 @@ class Config:
     llm_adapter_timeout_s: float
     retry_max_backoff_s: float
     llm_batch_size: int
+    # Espera fija entre reintentos cuando llm-adapter responde 503 (igual a su Retry-After).
+    llm_adapter_retry_s: float = 5.0
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
@@ -67,6 +69,7 @@ class Config:
             llm_adapter_timeout_s=_positive_float(e, "LLM_ADAPTER_TIMEOUT_S", "90"),
             retry_max_backoff_s=_positive_float(e, "RETRY_MAX_BACKOFF_S", "30"),
             llm_batch_size=_batch_size(e, "LLM_BATCH_SIZE", "20"),
+            llm_adapter_retry_s=_positive_float(e, "LLM_ADAPTER_RETRY_S", "5"),
         )
 
     @property

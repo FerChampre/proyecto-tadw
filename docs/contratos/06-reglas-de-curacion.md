@@ -150,7 +150,7 @@ Decididas el 2026-12-04. Esta sección fija las reglas; el orden en que se aplic
    - la respuesta trae un `rating` que no es un entero de 1 a 5, o no trae `justification`;
    - la reseña no tiene texto útil (`comment` nulo, ausente o basura según la regla 4). En este caso no se envía al LLM.
 
-   Si el adaptador no responde o responde `503`, no es una salida inválida: se reintenta con backoff sin límite ([02-maquina-de-estados.md](02-maquina-de-estados.md), V2).
+   Si el adaptador no responde o responde `503`, no es una salida inválida: se reenvía el mismo lote, sin límite, sin pasar al siguiente y sin eliminar ninguna de sus reseñas ([02-maquina-de-estados.md](02-maquina-de-estados.md), V2). Ante un `503` la espera es fija, de 5 s (`LLM_ADAPTER_RETRY_S`); ante un timeout o un error de red, con backoff ([03-convenciones.md](03-convenciones.md) §6).
 9. **Validador `$jsonSchema`.** Ver §3.1.
 
 ### 3.1 Validador `$jsonSchema`

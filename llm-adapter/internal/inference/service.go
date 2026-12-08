@@ -79,6 +79,11 @@ func (s *Service) EnableRemoteWithGate(p provider.Provider, timeout time.Duratio
 // está disponible o ya no tiene cuota, el pedido completo va a InferLocal; si responde
 // pero algunos ítems vuelven inválidos, solo esos van a InferLocal.
 //
+// invalid_output es solo para lo que un modelo respondió y no sirve. Si no queda ningún
+// modelo que pueda responder un ítem, el pedido completo falla, aunque el remoto haya
+// resuelto los demás: el sanitizer reintenta un 503, pero elimina una reseña con
+// invalid_output (06 §3 regla 8).
+//
 // Errores: provider.ErrUnavailable (el pedido es 503), provider.ErrConfig (500) o el
 // error del contexto si el pedido se canceló desde afuera.
 func (s *Service) Infer(ctx context.Context, items []provider.Item) ([]Result, Stats, error) {
@@ -120,24 +125,24 @@ func (s *Service) Infer(ctx context.Context, items []provider.Item) ([]Result, S
 		retryItems[j] = items[i]
 	}
 	local, localStats, localErr := s.InferLocal(ctx, retryItems)
+	stats.Calls += localStats.Calls
+	stats.Truncated += localStats.Truncated
+	stats.Unreadable += localStats.Unreadable
+	stats.LocalItems = len(retry)
 	if localErr != nil {
 		if ctx.Err() != nil {
 			return nil, stats, ctx.Err()
 		}
-		// Los demás ítems están bien: se dejan estos como invalid_output y no se falla todo.
-		s.logger.Warn("el modelo local no pudo reintentar los ítems inválidos del remoto",
-			"items", len(retry), "err", localErr.Error())
-		stats.LocalItems = len(retry)
-		return results, stats, nil
+		// Sin el modelo local, ningún modelo puede resolver estos ítems. Eso es falta de
+		// disponibilidad, no una salida inválida: el pedido completo falla (503, o 500 si
+		// es configuración) para que el sanitizer lo reintente en vez de eliminar las
+		// reseñas. Las notas que ya dio el remoto se descartan.
+		return nil, stats, localErr
 	}
 	for j, i := range retry {
 		results[i] = local[j]
 	}
-	stats.Calls += localStats.Calls
-	stats.Truncated += localStats.Truncated
-	stats.Unreadable += localStats.Unreadable
 	stats.Invalid = stats.Invalid - len(retry) + localStats.Invalid
-	stats.LocalItems = len(retry)
 	return results, stats, nil
 }
 

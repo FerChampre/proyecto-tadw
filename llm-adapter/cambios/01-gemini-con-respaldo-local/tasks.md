@@ -126,7 +126,7 @@ Cosas que el plan de implementación no decía y se resolvieron al programar. Ya
 
 | Tema | Cómo quedó | Dónde |
 |---|---|---|
-| Ítems inválidos del remoto cuando el local falla | Quedan con `invalid_output`, y el resto del pedido sale `200`. No se tira el pedido entero por unos pocos ítems. | Spec G6 |
+| Ítems inválidos del remoto cuando el local falla | **Corregido el 2026-12-08.** Primero se resolvió que quedaran con `invalid_output` y el resto del pedido saliera `200`, para no tirar el pedido entero por unos pocos ítems. Pero el sanitizer elimina las reseñas con `invalid_output` y solo reintenta los `503` (06 §3, regla 8): una caída momentánea de ollama borraba reseñas válidas. Ahora el pedido completo es `503` (o `500` por configuración) y el sanitizer lo reintenta. Si el local responde pero no los resuelve, siguen siendo `invalid_output`. | Spec G6, G12; plan §3, §4.5 |
 | `panic` en el proveedor remoto | Se recupera y lleva al respaldo, como `safeCall` en el camino local. | Spec G11, plan §3 |
 | Cancelación del cliente contra timeout remoto | Se distingue con el contexto del pedido: la cancelación no tiene respaldo ni pausa; el timeout, sí. | Spec G7, plan §3 |
 | Status 408 de Gemini | No disponible, como un 5xx, y no configuración. | Spec §3.2 |

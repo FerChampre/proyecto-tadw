@@ -117,6 +117,8 @@ Si la respuesta de una llamada al modelo no se puede interpretar (no es JSON, o 
 | Ollama rechaza el pedido por configuración (por ejemplo, el modelo configurado no existe) | `500 internal_error` y log `error`: es un problema de configuración que hay que ver, no algo que se arregle reintentando. |
 | Pedido inválido (§4.1) | `400 invalid_request`. |
 
+**`invalid_output` no es nunca falta de disponibilidad.** Un ítem vuelve con `invalid_output` solo si un modelo respondió y su salida no sirve (§4.3). Si para algún ítem no queda ningún modelo que pueda responder, el pedido completo es `503`, aunque los demás ítems ya estén resueltos. Esto incluye al modelo local cuando, con el modelo remoto activo, tiene que resolver los ítems que el remoto dejó inválidos ([cambio 01](cambios/01-gemini-con-respaldo-local/spec.md), G6). El motivo: el sanitizer elimina las reseñas con `invalid_output` y reintenta los `503` (06 §3, regla 8), así que una caída momentánea del modelo no puede borrar reseñas.
+
 ### 4.5 Casos
 
 | # | Caso | Resultado |

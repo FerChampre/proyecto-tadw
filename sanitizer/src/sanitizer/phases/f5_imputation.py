@@ -61,18 +61,23 @@ def request_items(batch: Sequence[Document]) -> list[tuple[str, str]]:
     return [(str(review["_id"]), review["comment"]) for review in batch]
 
 
-def _valid_item(item: Mapping[str, Any]) -> bool:
-    """Nota imputable: entero 1..5 (no `bool`), justificación no vacía y sin error."""
+def _rejection(item: Mapping[str, Any] | None) -> str | None:
+    """Por qué el ítem no permite imputar la reseña, o `None` si trae una nota imputable.
+
+    Imputable: sin error, nota entera 1..5 (no `bool`) y justificación no vacía.
+    """
+    if item is None:
+        return "missing_from_response"
+    error = item.get("error")
+    if error is not None:
+        return str(error)  # el adaptador solo usa "invalid_output" (05 §5)
     rating = item.get("rating")
+    if not isinstance(rating, int) or isinstance(rating, bool) or not 1 <= rating <= 5:
+        return "invalid_rating"
     justification = item.get("justification")
-    return (
-        item.get("error") is None
-        and isinstance(rating, int)
-        and not isinstance(rating, bool)
-        and 1 <= rating <= 5
-        and isinstance(justification, str)
-        and bool(justification.strip())
-    )
+    if not isinstance(justification, str) or not justification.strip():
+        return "missing_justification"
+    return None
 
 
 def _imputation(review: Document, item: Mapping[str, Any]) -> Change:
@@ -101,7 +106,8 @@ def to_changes(batch: Sequence[Document], response: Sequence[Mapping[str, Any]])
     """Un cambio por reseña del lote, en el orden del lote.
 
     Se imputa si la respuesta trae una nota válida; si no (error, ítem ausente, nota fuera
-    de rango o sin justificación), se elimina la reseña: hay un solo intento (A7).
+    de rango o sin justificación), se elimina la reseña: hay un solo intento (A7). Cada
+    eliminación se loguea con `warn` (spec §7), sin el texto de la reseña.
     """
     by_id: dict[str, Mapping[str, Any]] = {}
     requested = {str(review["_id"]) for review in batch}
@@ -117,8 +123,19 @@ def to_changes(batch: Sequence[Document], response: Sequence[Mapping[str, Any]])
     changes: list[Change] = []
     for review in batch:
         item = by_id.get(str(review["_id"]))
-        if item is not None and _valid_item(item):
+        reason = _rejection(item)
+        if reason is None:
             changes.append(_imputation(review, item))
-        else:
-            changes.append(delete_change("reviews", review, _category(get_path(review, "rating"))))
+            continue
+        category = _category(get_path(review, "rating"))
+        log.warning(
+            "reseña eliminada: llm-adapter no devolvió una nota válida",
+            extra={
+                "phase": "F5",
+                "review_id": str(review["_id"]),
+                "category": category.value,
+                "reason": reason,
+            },
+        )
+        changes.append(delete_change("reviews", review, category))
     return changes

@@ -50,7 +50,9 @@ POST /v1/rating-inference
       si no                                  → warn, gate.failure(err), inferLocalOnly(todo el pedido)
     si sale bien:
       ítems inválidos                        → InferLocal(solo esos), se mezclan en su posición
-      ese InferLocal falla (el cliente no cortó) → quedan invalid_output, warn
+      ese InferLocal falla:
+        el ctx del pedido se canceló         → se devuelve
+        si no                                → se devuelve su error, sin resultados (503 | 500)
   httpapi:   200 | 503 | 500, igual que la base
 ```
 
@@ -159,6 +161,7 @@ POST /v1/rating-inference
 - **`EnableRemote(p, timeout, dailyLimit, rpm)`** guarda el proveedor y el timeout y crea el `remoteGate`. Los constructores `New` y `NewWithSemaphore` no cambian, así que `cmd/bench` y los tests de la base compilan igual.
 - **`Stats`** suma `RemoteCalls` y `LocalItems`. `Calls` pasa a contar solo las llamadas al modelo local.
 - **Mezcla de los ítems reintentados:** se guardan los índices de los ítems inválidos del remoto, se arma la lista de esos ítems, se llama a `InferLocal` y se escribe cada resultado en su índice. En `Stats` se suman `Calls`, `Truncated` y `Unreadable` del local, y `Invalid` queda en `remoto − reintentados + inválidos del local`.
+- **Si ese `InferLocal` devuelve un error, `Infer` lo devuelve tal cual, sin resultados** (spec G6): `ErrUnavailable` es `503` y `ErrConfig`, `500`. Las notas del remoto se descartan; `Stats` igual lleva `RemoteCalls`, `LocalItems` y las llamadas locales, para el log del pedido. Un `ErrUnreadable` del local no llega acá: `InferLocal` lo convierte en `invalid_output` para los ítems de esa llamada (spec G12).
 
 ### 4.6 Recorte de la justificación (`inference/validate.go`)
 
@@ -207,12 +210,13 @@ Todos con `testing` y `httptest`, sin dependencias. Los nombres no llevan el ID 
 | `inference/remote_test.go` (nuevo, 7) | `TestGateLimiteDiarioYReinicioAMedianocheDelPacifico`, `TestGateElDiaNoSeReiniciaEnUTC` | U1–U3, y el log del límite una sola vez. |
 | | `TestGateSeparacionPorRPM`, `TestGateEsperaRespetaElContexto` | U6, U7. El reloj falso tiene un modo `hold` (dormir no avanza la hora) para simular pedidos concurrentes. |
 | | `TestGatePausas`, `TestGatePausaPorConfigLogueaComoError`, `TestGatePausaDiariaDuraHastaLaMedianocheYReiniciaElContador` | Cada fila de la tabla de pausas, U4, U5, U8 y el nivel `error` por configuración. |
-| `inference/service_test.go` (+10) | `TestRemotoOK_UnaSolaLlamadaYNingunaLocal` | G1. |
+| `inference/service_test.go` (+12) | `TestRemotoOK_UnaSolaLlamadaYNingunaLocal` | G1. |
 | | `TestRemotoConError_RespaldoLocalDivididoYPausa` | G2–G4 y la cuota por minuto: 4 llamadas locales para 20 ítems, y el pedido siguiente sin llamar al remoto. |
-| | `TestRemotoConItemsInvalidos_SoloEsosVanAlLocal`, `…_SiElLocalFallaSeConservanLosDemas` | G5, G6. |
+| | `TestRemotoConItemsInvalidos_SoloEsosVanAlLocal`, `…_SinModeloLocalFallaElPedido`, `…_SiElLocalTampocoLosResuelveSonInvalidOutput`, `…_ClienteQueCortaDuranteElRespaldo` | G5; G6 (ollama caído, timeout local y configuración); G12 (respuesta ilegible y nota fuera de rango); cancelación durante el respaldo. |
 | | `TestRemotoConCuotaAgotada_VaDirectoAlLocal` | U1 a través del servicio. |
 | | `TestRemotoConClienteQueCorta_SinRespaldo`, `TestRemotoConTimeoutPropioHaceRespaldo`, `TestRemotoConPanic_HaceRespaldo` | G7 (sin pausa), timeout propio con respaldo, G11. |
 | | `TestInferLocalNoTocaElRemoto`, `TestRemotoSinHabilitar_InferEsInferLocal` | G9, G10. |
+| `httpapi/router_test.go` (+2) | `TestRemotoConItemsInvalidos_SinModeloLocalEs503`, `…_QueElLocalNoResuelveSon200ConInvalidOutput` | G6 y G12 a través del endpoint: `503 dependency_unavailable` con `Retry-After`, sin ítems y con `remote_calls`/`local_items` en el log; `200` con `invalid_output` solo en el ítem que el local no resolvió. |
 | `inference/validate_test.go` (+5) | `TestTopeDelEsquema_*` | J1–J6. J7 lo cubre el `TestI7_…` de la base. |
 | `config/config_test.go` (+4) | `TestRemotoApagadoSinKey`, `TestRemotoActivoConKey`, `TestRemotoNoSeActivaConElProveedorFake`, `TestRemotoConfiguracionInvalidaNombraLaVariable` | §6 de la spec y la extensión de S2. `TestDefaults` suma los defaults nuevos. |
 | `provider/openai_test.go` | `TestPedidoAlModelo` | Ajustado: el esquema lleva `"maxLength":120`. |

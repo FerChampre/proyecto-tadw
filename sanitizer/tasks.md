@@ -172,6 +172,7 @@ Cada fase es una función `snapshot → list[Change]`. Los tests arman los docum
 - **Cierra con:**
   - Casos **F5.1–F5.6** y **F5.9**. F5.7 se cubre en T18 y T23.
   - Un `id` que no se pidió se ignora.
+  - Cada reseña eliminada por salida inválida del LLM loguea un `warn` con su `review_id`, `category` y `reason`; las que se eliminan por no tener texto útil (F5.6), no.
   - Una imputación hace un `$set` de `rating` y `rating_source` con un solo registro.
 
 ### T12 — F6: películas duplicadas
@@ -215,7 +216,7 @@ Cada fase es una función `snapshot → list[Change]`. Los tests arman los docum
 - **Qué:** `retry.py` e `infra/mongo.py`: conexión con `tz_aware=True`, snapshot de colecciones, `bulk_write`, y leer y guardar la marca.
 - **Spec:** C5. **Plan:** §5.1, §5.7.
 - **Cierra con:**
-  - Unitarios de `retry` con la espera inyectada: 1, 2, 4… hasta el tope; reintenta las excepciones transitorias y deja pasar las otras.
+  - Unitarios de `retry` con la espera inyectada: 1, 2, 4… hasta el tope; reintenta las excepciones transitorias y deja pasar las otras; con `fixed_wait_s`, la espera fija no crece, no tiene tope y no hace avanzar el backoff.
   - Integración:
     - el snapshot devuelve las fechas con zona y distingue un campo ausente de uno `null`;
     - `bulk_write` aplica un `$set` sobre `"imdb.rating"` y las eliminaciones;
@@ -236,8 +237,8 @@ Cada fase es una función `snapshot → list[Change]`. Los tests arman los docum
 - **Spec:** F5 (llamadas), C6. **Plan:** §5.6.
 - **Cierra con** (contra el falso):
   - una respuesta válida se devuelve tal cual;
-  - **F5.7**: 503 las primeras N veces y después 200, devuelve la respuesta;
-  - un timeout se reintenta;
+  - **F5.7**: 503 las primeras N veces y después 200: reenvía el mismo lote cada 5 s (`LLM_ADAPTER_RETRY_S`, spec A17), con un `warn` por reintento, y devuelve la respuesta;
+  - un timeout y un error de red se reintentan con backoff exponencial con tope;
   - un `400` lanza una excepción.
 
 ### T19 — Executor

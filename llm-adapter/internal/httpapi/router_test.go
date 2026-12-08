@@ -377,6 +377,87 @@ func TestS3_OllamaCaido(t *testing.T) {
 	}
 }
 
+// inferFunc es un proveedor de test armado con una función.
+type inferFunc func(context.Context, []provider.Item) ([]provider.Output, error)
+
+func (f inferFunc) Infer(ctx context.Context, items []provider.Item) ([]provider.Output, error) {
+	return f(ctx, items)
+}
+
+// newRemoteEnv arma el router con un modelo remoto y uno local de test.
+func newRemoteEnv(t *testing.T, local, remote provider.Provider) env {
+	t.Helper()
+	logs := &syncWriter{}
+	logger := logging.NewWithLevel(logs, slog.LevelInfo)
+	sem := concurrency.NewSemaphore(2)
+	service := inference.NewWithSemaphore(local, 5, sem, 2*time.Second, logger)
+	service.EnableRemote(remote, 2*time.Second, 500, 60000)
+	transService := translation.New(&capture{}, sem, 2*time.Second, logger)
+	server := httptest.NewServer(NewRouter(service, transService, 20, logger))
+	t.Cleanup(server.Close)
+	return env{server: server, logs: logs}
+}
+
+// remoteWithInvalidR1 es un remoto que resuelve todo menos r1 (nota fuera de rango).
+var remoteWithInvalidR1 = inferFunc(func(ctx context.Context, items []provider.Item) ([]provider.Output, error) {
+	outs, err := provider.Fake{}.Infer(ctx, items)
+	if err == nil {
+		outs[1].Rating = json.RawMessage("7")
+	}
+	return outs, err
+})
+
+func TestRemotoConItemsInvalidos_SinModeloLocalEs503(t *testing.T) {
+	local := inferFunc(func(context.Context, []provider.Item) ([]provider.Output, error) {
+		return nil, fmt.Errorf("%w: conexión rechazada", provider.ErrUnavailable)
+	})
+	e := newRemoteEnv(t, local, remoteWithInvalidR1)
+	resp, payload := e.post(t, requestBody(3, "x"))
+	if code, _ := errorField(t, payload); resp.StatusCode != 503 || code != "dependency_unavailable" {
+		t.Fatalf("status %d, %v", resp.StatusCode, payload)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Fatal("503 sin Retry-After")
+	}
+	if _, ok := payload["items"]; ok {
+		t.Fatalf("un 503 no trae ítems: %v", payload)
+	}
+	logs := e.logs.String()
+	for _, want := range []string{`"level":"warn"`, `"remote_calls":1`, `"local_items":1`} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("log del 503 sin %s: %s", want, logs)
+		}
+	}
+}
+
+func TestRemotoConItemsInvalidos_QueElLocalNoResuelveSon200ConInvalidOutput(t *testing.T) {
+	local := inferFunc(func(context.Context, []provider.Item) ([]provider.Output, error) {
+		return nil, fmt.Errorf("%w: no es JSON", provider.ErrUnreadable)
+	})
+	e := newRemoteEnv(t, local, remoteWithInvalidR1)
+	resp, payload := e.post(t, requestBody(3, "x"))
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d, %v", resp.StatusCode, payload)
+	}
+	items, _ := payload["items"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("items %v", payload)
+	}
+	for i, raw := range items {
+		item := raw.(map[string]any)
+		if item["id"] != fmt.Sprintf("r%d", i) {
+			t.Fatalf("posición %d: %v", i, item)
+		}
+		if i == 1 {
+			if item["error"] != "invalid_output" || item["rating"] != nil || item["justification"] != nil {
+				t.Fatalf("r1 debería ser invalid_output: %v", item)
+			}
+		} else if item["error"] != nil || item["rating"] == nil {
+			t.Fatalf("posición %d debería ser válida: %v", i, item)
+		}
+	}
+}
+
 func TestLogsPorPedidoSinTextos(t *testing.T) {
 	const secret = "TEXTO-SECRETO-DE-LA-RESEÑA"
 	e := newEnv(t, &capture{}, 20)

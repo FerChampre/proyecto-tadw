@@ -270,6 +270,10 @@ def test_C6_503_del_adaptador_no_elimina_resenas_de_mas(
     insert(mongo_db)
     program_llm(fake_llm)
     fake_llm.fail_with_503(3)
-    run(make_config(mongo_uri, clean_broker, fake_llm.url), now=NOW, sleep=no_sleep)
+    sleeps: list[float] = []
+    run(make_config(mongo_uri, clean_broker, fake_llm.url), now=NOW, sleep=sleeps.append)
     assert fake_llm.call_count >= 4
+    # El primer lote se reenvió igual cada 5 s (LLM_ADAPTER_RETRY_S), sin avanzar al siguiente.
+    assert sleeps == [5, 5, 5]
+    assert all(body == fake_llm.requests[0] for body in fake_llm.requests[:4])
     assert_like_baseline(baseline, mongo_db, [m["record"] for m in read_queue(clean_broker, QUEUE)])
