@@ -1,7 +1,7 @@
 [project]
 name = "sanitizer"
 version = "0.1.0"
-description = "Worker de curación del dataset de DCIC-Flix26 (ver spec.md)."
+description = "Worker de curación del dataset de DCIC-Flix26 (ver docs/sdd/sanitizer/spec.md)."
 requires-python = "==3.13.*"
 dependencies = [
     "httpx>=0.28",

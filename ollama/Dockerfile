@@ -1,4 +1,4 @@
-# Servidor del modelo local del llm-adapter (llm-adapter/spec.md §2, plan §4.7).
+# Servidor del modelo local del llm-adapter (docs/sdd/llm-adapter/spec.md §2, plan §4.7).
 #
 # El modelo se descarga durante el build y queda dentro de la imagen: al correr no
 # hace falta internet (la red llm_net es interna) ni ningún paso manual. Sin volumen:
@@ -23,7 +23,7 @@ RUN test -n "$LLM_MODEL" || { echo "falta el build arg LLM_MODEL" >&2; exit 1; }
 # LLAMA_ARG_CACHE_RAM=0: Ollama corre el modelo con llama-server, que por defecto guarda
 # en RAM la caché de cada prompt procesado, hasta 8 GB. Con reseñas que no se repiten
 # no sirve, y la memoria crecía ~0,85 MiB por reseña (2,5 GB al terminar la curación;
-# llm-adapter/BENCHMARK.md §4). Ollama no le pasa --cache-ram, así que toma esta variable.
+# docs/sdd/llm-adapter/BENCHMARK.md §4). Ollama no le pasa --cache-ram, así que toma esta variable.
 ENV OLLAMA_KEEP_ALIVE=-1 \
     OLLAMA_MAX_LOADED_MODELS=1 \
     OLLAMA_CONTEXT_LENGTH=2048 \

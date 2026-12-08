@@ -6,12 +6,12 @@ Esta spec dice **qué** hace el servicio y cómo se verifica, no cómo se progra
 
 | Fuente | Qué toma esta spec de ahí |
 |---|---|
-| [ENUNCIADO](../docs/ENUNCIADO_PROYECTO_FINAL_TADW_2026.md) §3, §4, §5, §7, §8 | Aislamiento de red, manejo visual del cold start, ruta oculta `/audit`, funcionalidades del frontend y funciones LLM deseables. |
-| [REQUERIMIENTOS_FUNCIONALES.md](../docs/REQUERIMIENTOS_FUNCIONALES.md) | RF-FE-01 a RF-FE-08, RF-CIC-05, lo que expone el backend (RF-BE-01 a RF-BE-06) y RF-LLM-01 (traducción de sinopsis y reseñas, del lado del frontend). |
-| [05-apis.md](../docs/contratos/05-apis.md) §1 y §1.1 | La API pública del backend, la única que consume el frontend, y la cookie `lang` con `Content-Language` (§19). |
-| [03-convenciones.md](../docs/contratos/03-convenciones.md) | JSON (§3), HTTP, proxy y `/health` (§4), errores (§4.1), configuración (§5), logs (§7), redes (§8). |
-| [02-maquina-de-estados.md](../docs/contratos/02-maquina-de-estados.md) §2, §7 | Estados del sistema y qué habilita cada uno. |
-| [01-modelo-canonico.md](../docs/contratos/01-modelo-canonico.md) §3.1, §3.4.1, §4, §5 | Vistas `MovieSummary`, `MovieDetail`, `PublicReview`, `User` y `AuditRecord`; taxonomía de anomalías; lecturas tolerantes durante la curación. |
+| [ENUNCIADO](../../ENUNCIADO_PROYECTO_FINAL_TADW_2026.md) §3, §4, §5, §7, §8 | Aislamiento de red, manejo visual del cold start, ruta oculta `/audit`, funcionalidades del frontend y funciones LLM deseables. |
+| [REQUERIMIENTOS_FUNCIONALES.md](../../REQUERIMIENTOS_FUNCIONALES.md) | RF-FE-01 a RF-FE-08, RF-CIC-05, lo que expone el backend (RF-BE-01 a RF-BE-06) y RF-LLM-01 (traducción de sinopsis y reseñas, del lado del frontend). |
+| [05-apis.md](../../contratos/05-apis.md) §1 y §1.1 | La API pública del backend, la única que consume el frontend, y la cookie `lang` con `Content-Language` (§19). |
+| [03-convenciones.md](../../contratos/03-convenciones.md) | JSON (§3), HTTP, proxy y `/health` (§4), errores (§4.1), configuración (§5), logs (§7), redes (§8). |
+| [02-maquina-de-estados.md](../../contratos/02-maquina-de-estados.md) §2, §7 | Estados del sistema y qué habilita cada uno. |
+| [01-modelo-canonico.md](../../contratos/01-modelo-canonico.md) §3.1, §3.4.1, §4, §5 | Vistas `MovieSummary`, `MovieDetail`, `PublicReview`, `User` y `AuditRecord`; taxonomía de anomalías; lecturas tolerantes durante la curación. |
 | Código del backend (`backend/internal/httpapi`) | Comportamiento real donde los contratos no lo fijan (§12.1). |
 
 Los textos entre comillas de esta spec son los de la interfaz en español; los ingleses están en los módulos de mensajes (§18.3).
@@ -655,7 +655,7 @@ Al 2026-12-06 el backend no lee la cookie, no manda `Content-Language` y `GET /a
 
 ### 19.5 Lo que el frontend necesita de otros servicios
 
-Está escrito en el contrato, [05-apis.md](../docs/contratos/05-apis.md) §1.1, marcado como pendiente en el `backend` y el `llm-adapter`. Si difiere de este resumen, vale el contrato:
+Está escrito en el contrato, [05-apis.md](../../contratos/05-apis.md) §1.1, marcado como pendiente en el `backend` y el `llm-adapter`. Si difiere de este resumen, vale el contrato:
 
 1. **Cookie `lang` opcional en todas las rutas de `/api`** (F25). Sin la cookie, los datos van como están guardados, en inglés. Con `lang=es`, los textos traducibles van en español, si se pueden traducir. Otro valor se trata como inglés, sin error. Las respuestas que cambian según la cookie deberían llevar `Vary: Cookie`.
 2. **Géneros (F26).** `GET /api/genres` devuelve pares `{ "items": [ { "value": "Sci-Fi", "label": "Ciencia ficción" } ] }`, con la etiqueta en el idioma pedido. El filtro sigue usando el valor (`GET /api/movies?genre=Sci-Fi`), y `genres` de `MovieSummary` y `MovieDetail` sigue trayendo valores.

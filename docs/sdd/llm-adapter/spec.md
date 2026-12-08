@@ -6,11 +6,11 @@ Esta spec dice **qué** hace el servicio y cómo se verifica, no cómo se progra
 
 | Fuente | Qué toma esta spec de ahí |
 |---|---|
-| [ENUNCIADO](../docs/ENUNCIADO_PROYECTO_FINAL_TADW_2026.md) §2, §3, §5.2 | Arranque sin pasos manuales; redes con mínimo privilegio; el LLM es obligatorio para imputar ratings. |
-| [REQUERIMIENTOS_FUNCIONALES.md](../docs/REQUERIMIENTOS_FUNCIONALES.md) | Rol del servicio (tabla de componentes) y RF-SAN-10. |
-| [05-apis.md](../docs/contratos/05-apis.md) §5 | API `POST /v1/rating-inference` y variables `LLM_*`. |
-| [03-convenciones.md](../docs/contratos/03-convenciones.md) | HTTP y `GET /health` (§4), errores (§4.1), configuración (§5), logs (§7), redes (§8), sin acceso a Mongo (§9). |
-| [02-maquina-de-estados.md](../docs/contratos/02-maquina-de-estados.md) | V2: sin estado de error; quien llama reintenta. |
+| [ENUNCIADO](../../ENUNCIADO_PROYECTO_FINAL_TADW_2026.md) §2, §3, §5.2 | Arranque sin pasos manuales; redes con mínimo privilegio; el LLM es obligatorio para imputar ratings. |
+| [REQUERIMIENTOS_FUNCIONALES.md](../../REQUERIMIENTOS_FUNCIONALES.md) | Rol del servicio (tabla de componentes) y RF-SAN-10. |
+| [05-apis.md](../../contratos/05-apis.md) §5 | API `POST /v1/rating-inference` y variables `LLM_*`. |
+| [03-convenciones.md](../../contratos/03-convenciones.md) | HTTP y `GET /health` (§4), errores (§4.1), configuración (§5), logs (§7), redes (§8), sin acceso a Mongo (§9). |
+| [02-maquina-de-estados.md](../../contratos/02-maquina-de-estados.md) | V2: sin estado de error; quien llama reintenta. |
 | [sanitizer/spec.md](../sanitizer/spec.md) §5.5 | Cómo lo usa el sanitizer: lotes de `LLM_BATCH_SIZE` reseñas, un solo intento por reseña (A7 de esa spec). |
 
 ---

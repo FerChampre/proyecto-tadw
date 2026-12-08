@@ -1,4 +1,4 @@
-# llm-adapter (spec.md, plan.md §7). Mismo esquema que catalog-api.
+# llm-adapter (docs/sdd/llm-adapter/: spec.md, plan.md §7). Mismo esquema que catalog-api.
 FROM golang:1.24-alpine AS builder
 
 WORKDIR /src

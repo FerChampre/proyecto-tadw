@@ -31,7 +31,7 @@ x-rabbitmq-env: &rabbitmq-env
 x-llm-batch: &llm-batch
   LLM_BATCH_SIZE: "20"
 
-# LLM local (llm-adapter/spec.md §2, plan §4.1 y §4.8). Cada valor se define una sola
+# LLM local (docs/sdd/llm-adapter/spec.md §2, plan §4.1 y §4.8). Cada valor se define una sola
 # vez y lo usan ollama y llm-adapter. Se pueden pisar desde el shell, por ejemplo:
 #   LLM_MODEL=gemma3:1b docker compose up --build
 # Modelo que sirve ollama (se descarga en su build) y que pide el adaptador.
@@ -39,7 +39,7 @@ x-llm-model: &llm-model ${LLM_MODEL:-qwen2.5:0.5b}
 # Llamadas al modelo en curso a la vez: slots de Ollama (OLLAMA_NUM_PARALLEL) y
 # límite global del adaptador (LLM_MAX_CONCURRENCY). Con 4, un lote de 20 son 4
 # llamadas de 5 en una sola ronda; medido en una CPU de 4 núcleos, rinde un 13 % más
-# que 2 (llm-adapter/BENCHMARK.md). Más no sirve mientras el sanitizer mande de a un lote.
+# que 2 (docs/sdd/llm-adapter/BENCHMARK.md). Más no sirve mientras el sanitizer mande de a un lote.
 x-llm-slots: &llm-slots ${LLM_MAX_CONCURRENCY:-4}
 
 x-app: &app

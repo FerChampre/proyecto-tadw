@@ -6,13 +6,13 @@ Esta spec dice **qué** hace el servicio y cómo se verifica, no cómo se progra
 
 | Fuente | Qué toma esta spec de ahí |
 |---|---|
-| [REQUERIMIENTOS_FUNCIONALES.md](../docs/REQUERIMIENTOS_FUNCIONALES.md) §2.5 | RF-SAN-01 a RF-SAN-13 y sus criterios de aceptación. |
-| [01-modelo-canonico.md](../docs/contratos/01-modelo-canonico.md) | Forma final de los datos (§3), registro de auditoría y taxonomía (§3.4), índices y validador (§6), decisiones D1–D10. |
-| [02-maquina-de-estados.md](../docs/contratos/02-maquina-de-estados.md) | Marca de curación (§5), comportamiento al arrancar (§6), sin estado de error (V2). |
-| [03-convenciones.md](../docs/contratos/03-convenciones.md) | Configuración (§5), reintentos (§6), logs (§7), accesos a Mongo (§9). |
-| [04-mensajes.md](../docs/contratos/04-mensajes.md) | Mensajes `system.state` (§5.1) y `curation.change_applied` (§5.3). |
-| [05-apis.md](../docs/contratos/05-apis.md) §5 | API de `llm-adapter`. |
-| [06-reglas-de-curacion.md](../docs/contratos/06-reglas-de-curacion.md) | Reglas de normalización compartidas (§2), reglas exclusivas del sanitizer (§3) y esquema del validador (§3.1). |
+| [REQUERIMIENTOS_FUNCIONALES.md](../../REQUERIMIENTOS_FUNCIONALES.md) §2.5 | RF-SAN-01 a RF-SAN-13 y sus criterios de aceptación. |
+| [01-modelo-canonico.md](../../contratos/01-modelo-canonico.md) | Forma final de los datos (§3), registro de auditoría y taxonomía (§3.4), índices y validador (§6), decisiones D1–D10. |
+| [02-maquina-de-estados.md](../../contratos/02-maquina-de-estados.md) | Marca de curación (§5), comportamiento al arrancar (§6), sin estado de error (V2). |
+| [03-convenciones.md](../../contratos/03-convenciones.md) | Configuración (§5), reintentos (§6), logs (§7), accesos a Mongo (§9). |
+| [04-mensajes.md](../../contratos/04-mensajes.md) | Mensajes `system.state` (§5.1) y `curation.change_applied` (§5.3). |
+| [05-apis.md](../../contratos/05-apis.md) §5 | API de `llm-adapter`. |
+| [06-reglas-de-curacion.md](../../contratos/06-reglas-de-curacion.md) | Reglas de normalización compartidas (§2), reglas exclusivas del sanitizer (§3) y esquema del validador (§3.1). |
 
 ---
 
@@ -76,7 +76,7 @@ Valen para todas las fases y son verificables con tests. P1 y P5 se eliminaron c
 - **P2 — Publicar antes de aplicar** (04 §5.3). Ningún cambio llega a Mongo antes de que el broker confirme su registro. Se puede trabajar por lotes (publicar N registros, esperar las N confirmaciones, aplicar los N cambios).
 - **P3 — Un registro por cambio real.** Hay registro solo si el valor guardado cambia (en valor o en tipo BSON, A10) o el documento se elimina. Un valor que era `null` y sigue `null` no genera registro. Como `record_id` se calcula con `(collection, document_id, field, category)` (04 §5.3), **cada combinación puede aparecer a lo sumo una vez**: ninguna regla puede cambiar dos veces el mismo campo con la misma categoría (ver F5).
 - **P4 — No se toca lo que se va a borrar.** Un documento eliminado tiene un único registro, el de su eliminación, y su `before` es el documento tal como estaba en el dataset. Para eso todas las fases que pueden eliminar (F1–F6) corren antes que las que solo normalizan (F7, F8), y las decisiones que dependen de valores normalizados (por ejemplo, comparar fechas en F4) los calculan en memoria sin guardarlos. F6 elimina películas pero nunca reseñas.
-- **P6 — Reglas compartidas.** Las funciones de normalización pasan el 100 % de [normalization-test-cases.json](../docs/contratos/normalization-test-cases.json), con el año de referencia inyectado. En producción es el año del momento de referencia (§3).
+- **P6 — Reglas compartidas.** Las funciones de normalización pasan el 100 % de [normalization-test-cases.json](../../contratos/normalization-test-cases.json), con el año de referencia inyectado. En producción es el año del momento de referencia (§3).
 - **P7 — Registros completos.** Cada registro tiene los campos de 01 §3.4. `source = llm` si y solo si el cambio lo decidió el LLM, y en ese caso `justification` es la que devolvió `llm-adapter` y `llm_input` el texto que se le mandó (el `comment` de la reseña); si no, `justification` y `llm_input` son `null`. `before` y `after` usan las reglas de JSON (fechas ISO, IDs en hex). El `before` de un documento eliminado es el documento completo, **incluido `user_email`** en las reseñas: `/audit` es una vista de administración (A14).
 
 ---
@@ -236,7 +236,7 @@ Aplica a cada película que sobrevivió las reglas de 06 §2.1 a §2.6 y guarda 
 - **Registro:** la categoría de la tabla · `normalized` · `field`: el campo (`"imdb.rating"` con punto) · `before`/`after`: valor crudo y normalizado.
 - **Campos ausentes (A9):** no se materializan. Si a una película le falta `cast`, `fullplot`, `runtime` u otro campo, sigue sin tenerlo (06 §2.7). La única excepción es `genres`: si falta se guarda `[]`, con un registro `malformed_genres` con `before: null` (43 películas en el dataset).
 - **`imdb.rating` entero en rango (A10):** un `7` guardado como `int` se convierte a `double` `7.0` y genera registro, aunque el valor numérico no cambie (1.892 películas en el dataset). El `double` tiene que escribirse de forma explícita: algunos drivers (por ejemplo, el de Node.js) guardan `7.0` como `int` si no se indica el tipo. Además, si algún servicio serializa los números sin distinguir enteros de decimales (como JavaScript), en `/audit` el cambio se va a ver como `7 → 7`.
-- Los casos de entrada y salida son los de [normalization-test-cases.json](../docs/contratos/normalization-test-cases.json). Esta fase agrega solo lo propio de la curación:
+- Los casos de entrada y salida son los de [normalization-test-cases.json](../../contratos/normalization-test-cases.json). Esta fase agrega solo lo propio de la curación:
 
 | Caso | Entrada | Resultado |
 |---|---|---|
@@ -281,7 +281,7 @@ Aplica a cada película que sobrevivió las reglas de 06 §2.1 a §2.6 y guarda 
 
 - Crea los índices únicos `reviews {user_id: 1, movie_id: 1}` y `movies {"imdb.id": 1}`. Crear uno que ya existe con la misma definición no es un error.
 - Se conserva el índice no único `{movie_id: 1, user_id: 1}` del script de la cátedra (01 §3.2 permite que convivan).
-- Aplica a `movies` y `reviews` el validador `$jsonSchema` de [06 §3.1](../docs/contratos/06-reglas-de-curacion.md), con `collMod`, `validationLevel: "strict"` y `validationAction: "error"` (A8).
+- Aplica a `movies` y `reviews` el validador `$jsonSchema` de [06 §3.1](../../contratos/06-reglas-de-curacion.md), con `collMod`, `validationLevel: "strict"` y `validationAction: "error"` (A8).
 - Si un índice único falla por duplicados, una fase anterior tiene un bug: se aplica C7.
 - No publica registros: no cambia datos.
 

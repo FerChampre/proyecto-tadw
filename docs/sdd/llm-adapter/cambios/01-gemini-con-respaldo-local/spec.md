@@ -58,7 +58,7 @@
    - Si el modelo local responde pero tampoco los resuelve (respuesta ilegible o salida inválida), esos ítems vuelven con `invalid_output` y el resto del pedido sale `200` (G12).
    - **Si el modelo local no está disponible** (no responde dentro de `LLM_TIMEOUT_S`, rechaza la conexión o responde 5xx), **el pedido completo responde `503 dependency_unavailable`**, y se descartan las notas que ya había dado Gemini (G6). Si el local rechaza el pedido por configuración, es `500`, como en la base.
 
-**`invalid_output` es solo para lo que un modelo respondió y no sirve**; nunca para la falta de disponibilidad. El sanitizer elimina las reseñas con `invalid_output` y reintenta los `503` ([06 §3, regla 8](../../../docs/contratos/06-reglas-de-curacion.md)): si un ítem que ningún modelo pudo atender volviera como `invalid_output`, una caída momentánea de ollama borraría reseñas válidas. Cada reintento del sanitizer (cada 5 s, sin límite: 03 §6) vuelve a llamar a Gemini y gasta un pedido de la cuota. Si ollama sigue caído y Gemini sigue dejando ítems inválidos, unos 40 minutos de caída agotan la cuota diaria (500); desde ahí, todo va al modelo local hasta la medianoche del Pacífico (§4.1).
+**`invalid_output` es solo para lo que un modelo respondió y no sirve**; nunca para la falta de disponibilidad. El sanitizer elimina las reseñas con `invalid_output` y reintenta los `503` ([06 §3, regla 8](../../../../contratos/06-reglas-de-curacion.md)): si un ítem que ningún modelo pudo atender volviera como `invalid_output`, una caída momentánea de ollama borraría reseñas válidas. Cada reintento del sanitizer (cada 5 s, sin límite: 03 §6) vuelve a llamar a Gemini y gasta un pedido de la cuota. Si ollama sigue caído y Gemini sigue dejando ítems inválidos, unos 40 minutos de caída agotan la cuota diaria (500); desde ahí, todo va al modelo local hasta la medianoche del Pacífico (§4.1).
 
 **Peor caso de un pedido**, con el sanitizer mandando de a uno: hasta 4 s de espera por los pedidos por minuto, 20 s de timeout remoto y una ronda local (unos 8 s; como máximo `LLM_TIMEOUT_S`, 60 s). Son 84 s como máximo, por debajo de los 90 s del sanitizer. En la curación completa, el pedido más lento tardó 26,9 s (§9).
 
@@ -272,9 +272,9 @@ Este cambio contradice documentos que no se actualizaron (T20):
 
 | Documento | Qué dice hoy | Qué tendría que decir |
 |---|---|---|
-| [05-apis.md](../../../docs/contratos/05-apis.md) §5 | "Solo hay un modelo local… no hay proveedores remotos ni API keys, y ni el adaptador ni Ollama tienen salida a internet." | Que el adaptador puede usar un modelo remoto con key, con el local de respaldo, y las variables `LLM_REMOTE_*`. La API (`POST /v1/rating-inference`) no cambia. |
-| [03-convenciones.md](../../../docs/contratos/03-convenciones.md) §8 | `llm_net` interna "así que nadie necesita salida a internet". | La red `egress_net`, no interna, solo para `llm-adapter`. |
-| [DECISIONES_ARQUITECTURA.md](../../../docs/DECISIONES_ARQUITECTURA.md) | "Ningún servicio necesita salida a internet mientras corre" y "no hay proveedores remotos". | La decisión de este cambio y su motivo. |
+| [05-apis.md](../../../../contratos/05-apis.md) §5 | "Solo hay un modelo local… no hay proveedores remotos ni API keys, y ni el adaptador ni Ollama tienen salida a internet." | Que el adaptador puede usar un modelo remoto con key, con el local de respaldo, y las variables `LLM_REMOTE_*`. La API (`POST /v1/rating-inference`) no cambia. |
+| [03-convenciones.md](../../../../contratos/03-convenciones.md) §8 | `llm_net` interna "así que nadie necesita salida a internet". | La red `egress_net`, no interna, solo para `llm-adapter`. |
+| [DECISIONES_ARQUITECTURA.md](../../../../DECISIONES_ARQUITECTURA.md) | "Ningún servicio necesita salida a internet mientras corre" y "no hay proveedores remotos". | La decisión de este cambio y su motivo. |
 | [spec.md](../../spec.md) y [plan.md](../../plan.md) | Ver §8 de esta spec y §9 del [plan](plan.md). | Incorporar el cambio y marcar esta carpeta como historial. |
 | [BENCHMARK.md](../../BENCHMARK.md) y `docker-compose.bench.yml` | Miden el modelo local. | Aclarar que se miden sin key (§10). |
 

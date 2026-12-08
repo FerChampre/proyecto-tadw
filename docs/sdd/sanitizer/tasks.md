@@ -328,7 +328,7 @@ Cada fase es una función `snapshot → list[Change]`. Los tests arman los docum
   - Cold start: código 0 en 10,1 min, de los que 9,5 son la imputación de 2.129 reseñas; ninguna volvió `invalid_output`.
   - Las postcondiciones de `tests/support/postconditions.py` (1–17 y 19), corridas contra ese Mongo: 0 violaciones. 14.246 registros de auditoría; `system.state` con `curation_started` y `curation_finished`.
   - Warm start: código 0 en 2 s, sin publicar nada en `auditor.curation-changes` ni en `system.state`.
-  - Detalle en `llm-adapter/BENCHMARK.md` §4.
+  - Detalle en `docs/sdd/llm-adapter/BENCHMARK.md` §4.
 
 ---
 
