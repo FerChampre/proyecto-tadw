@@ -366,6 +366,32 @@ describe("Auditoría (spec §11)", () => {
     expect(within(review).queryByRole("link")).not.toBeInTheDocument();
   });
 
+  it("§11: no enlaza a la ficha de una película que el registro eliminó (borrada o copia fusionada)", async () => {
+    const copy = "573a13a4f29313caabd10527";
+    const untitled = "573a13a4f29313caabd10528";
+    mockBackend.setAuditRecords([
+      // Copia fusionada: ya no existe; el detalle enlaza a la que se conservó.
+      makeAuditRecord({ record_id: "copy", category: "duplicate_movie", action: "merged", document_id: copy, field: null, before: { id: copy }, after: IDS.matrix, occurred_at: "2026-12-06T06:00:04Z" }),
+      // Campo completado en la que se conservó: existe, así que enlaza.
+      makeAuditRecord({ record_id: "kept", category: "duplicate_movie", action: "merged", document_id: IDS.matrix, field: "fullplot", before: null, after: "Plot.", occurred_at: "2026-12-06T06:00:03Z" }),
+      makeAuditRecord({ record_id: "untitled", category: "missing_title", action: "deleted", document_id: untitled, field: null, before: { id: untitled }, after: null, occurred_at: "2026-12-06T06:00:02Z" }),
+    ]);
+    const { user } = renderWithProviders("/audit");
+    await waitForRows(3);
+    const [merged, completed, deleted] = recordRows();
+
+    for (const [row, id] of [[merged, copy], [deleted, untitled]] as const) {
+      expect(within(row).queryByRole("link")).not.toBeInTheDocument();
+      expect(within(row).getByText(id)).toHaveAttribute("title", "Esta película se eliminó: ya no tiene ficha.");
+    }
+    expect(within(completed).getByRole("link", { name: IDS.matrix })).toHaveAttribute("href", `/movies/${IDS.matrix}`);
+
+    // El enlace útil de la copia es el de la película que se conservó, en el detalle.
+    await user.click(within(merged).getByRole("button", { name: "Ver detalle del registro" }));
+    const detail = merged.nextElementSibling as HTMLElement;
+    expect(within(detail).getByRole("link", { name: IDS.matrix })).toHaveAttribute("href", `/movies/${IDS.matrix}`);
+  });
+
   it("§11: un código desconocido se muestra tal cual y su fila del resumen no filtra", async () => {
     mockBackend.setAuditRecords([makeAuditRecord({ category: "future_category", action: "exploded" })]);
     renderWithProviders("/audit");

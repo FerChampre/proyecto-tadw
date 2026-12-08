@@ -115,6 +115,7 @@ export const auditMessages = defineMessages({
   // --- Fila y detalle
   toggleDetail: { en: "View record details", es: "Ver detalle del registro" },
   viewMovie: { en: "View the movie page", es: "Ver la ficha de la película" },
+  movieRemoved: { en: "This movie was removed: it no longer has a page.", es: "Esta película se eliminó: ya no tiene ficha." },
   wholeDocument: { en: "The whole document", es: "El documento entero" },
   before: { en: "Before", es: "Antes" },
   after: { en: "After", es: "Después" },

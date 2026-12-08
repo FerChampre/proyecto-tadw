@@ -297,7 +297,7 @@ Hacer clic en una fila filtra el explorador por esa categoría y acción. Mientr
 - El backend no valida estos parámetros (§12.1), así que el frontend solo manda valores conocidos. El `document_id` se pasa a minúsculas (el auditor solo acepta hexadecimal en minúscula); si no tiene 24 caracteres hexadecimales, se muestra un error en el campo y no se pide nada. La query se arma con los valores ya leídos, como en el catálogo (§7).
 - **Columnas:** fecha y hora (con el formato del idioma, §18.4), categoría, acción, colección, documento, campo y origen. El origen LLM se destaca con una etiqueta.
 - **Al expandir un registro** se ven "Antes" y "Después" lado a lado: los textos entre comillas, los números tal cual, las listas y los objetos como JSON con sangría, y `null` como "—". Si es un registro del LLM, se ve también la **justificación** que dio el modelo. `before` y `after` se muestran como vienen, sin traducir, igual que la justificación (F16, F28).
-- **Enlace al documento:** si la colección es `movies`, el `document_id` enlaza a la ficha (si la película fue eliminada o fusionada, la ficha dice "no encontrada").
+- **Enlace al documento:** si la colección es `movies`, el `document_id` enlaza a la ficha, salvo que el registro haya eliminado la película: `deleted`, o `merged` sin `field` (una copia fusionada). Esas ya no tienen ficha: el ID se muestra sin enlace, con un aviso al pasar el mouse, y el detalle de una copia fusionada enlaza a la película que se conservó. Un `merged` con `field` es un campo completado en la película conservada, que sí existe, y enlaza.
 - El explorador no se actualiza solo, para que las filas no se muevan mientras se leen. Tiene un botón "Actualizar".
 
 **Etiquetas** (01 §3.4.1 dice que el frontend las traduce):
