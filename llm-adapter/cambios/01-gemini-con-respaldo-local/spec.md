@@ -2,6 +2,8 @@
 
 **Estado:** implementado el 2026-12-06 (commit `944d24c`) y probado con una curación completa (ver [tasks.md](tasks.md), T19). **No se incorporó** a [spec.md](../../spec.md) ni a los contratos: al planificar se decidió no tocar la documentación existente. Hasta que se incorpore, este documento describe cómo funciona el servicio en lo que cambia, y la spec base, en todo lo demás. Lo pendiente está en la §11 y en la T20.
 
+**Corrección del 2026-12-08 (G6).** Antes, si el modelo local no estaba disponible para los ítems que Gemini había dejado inválidos, esos ítems volvían con `invalid_output` y el pedido salía `200`; el sanitizer los eliminaba, aunque ningún modelo los hubiera resuelto mal. Ahora el pedido completo es `503` (o `500` si es configuración) y el sanitizer lo reintenta (§3.1, paso 5; G6, G12; A15).
+
 **Cómo se lee.** Este documento describe **solo lo que cambia** respecto de [spec.md](../../spec.md). Todo lo que no se menciona sigue igual, incluidos sus casos (S, I, R, Q) y sus tests. Los casos nuevos usan las letras G (modelo remoto y respaldo), U (uso de la cuota) y J (justificaciones cortadas). Las decisiones siguen la numeración de la base, a partir de A11.
 
 | Fuente | Qué toma este cambio |
@@ -53,6 +55,10 @@
 3. **Si hay lugar, se hace una sola llamada a Gemini con todo el pedido**, con su propio timeout (`LLM_REMOTE_TIMEOUT_S`, 20 s). No usa el semáforo global: el semáforo es de los slots de ollama. Cada salida pasa por la misma validación de la base (§4.3 de la spec base y §5 de este cambio).
 4. **Si la llamada falla**, el pedido completo va al modelo local y el remoto se pausa según el error (§4.3). La excepción es que el cliente haya cancelado el pedido: entonces se devuelve el error, sin respaldo y sin pausa.
 5. **Si la llamada sale bien pero algunos ítems vuelven inválidos**, solo esos van al modelo local, y sus resultados reemplazan a los inválidos en su posición.
+   - Si el modelo local responde pero tampoco los resuelve (respuesta ilegible o salida inválida), esos ítems vuelven con `invalid_output` y el resto del pedido sale `200` (G12).
+   - **Si el modelo local no está disponible** (no responde dentro de `LLM_TIMEOUT_S`, rechaza la conexión o responde 5xx), **el pedido completo responde `503 dependency_unavailable`**, y se descartan las notas que ya había dado Gemini (G6). Si el local rechaza el pedido por configuración, es `500`, como en la base.
+
+**`invalid_output` es solo para lo que un modelo respondió y no sirve**; nunca para la falta de disponibilidad. El sanitizer elimina las reseñas con `invalid_output` y reintenta los `503` ([06 §3, regla 8](../../../docs/contratos/06-reglas-de-curacion.md)): si un ítem que ningún modelo pudo atender volviera como `invalid_output`, una caída momentánea de ollama borraría reseñas válidas. Reintentar el pedido cuesta, como mucho, un pedido más de la cuota de Gemini.
 
 **Peor caso de un pedido**, con el sanitizer mandando de a uno: hasta 4 s de espera por los pedidos por minuto, 20 s de timeout remoto y una ronda local (unos 8 s; como máximo `LLM_TIMEOUT_S`, 60 s). Son 84 s como máximo, por debajo de los 90 s del sanitizer. En la curación completa, el pedido más lento tardó 26,9 s (§9).
 
@@ -79,12 +85,13 @@ Ningún error del remoto llega al cliente: todos llevan al modelo local. La resp
 | G3 | Gemini responde con `finishReason: MAX_TOKENS` o con un contenido que no es JSON | Igual que G2. |
 | G4 | La key es inválida (Gemini responde 400) o el modelo no existe (404) | Igual que G2, pero la pausa es de 10 min y se loguea como `error`. |
 | G5 | Gemini responde bien 18 de 20 y deja 2 inválidas (por ejemplo, `rating: 7`) | Solo esas 2 van al modelo local; los 20 ítems vuelven en el orden del pedido. |
-| G6 | Como G5, pero el modelo local no está disponible | Las 2 quedan con `invalid_output`; las otras 18, válidas. `200`. |
+| G6 | Como G5, pero el modelo local no está disponible (no responde a tiempo, rechaza la conexión o responde 5xx) | `503 dependency_unavailable` con `Retry-After`, sin ítems: las 18 notas de Gemini se descartan y el sanitizer reintenta el lote. Si el local rechaza el pedido por configuración, `500`. |
 | G7 | El cliente corta el pedido mientras Gemini responde | Se devuelve el error del contexto, sin respaldo local y sin pausar el remoto. |
 | G8 | Gemini falla y ollama tampoco está disponible | `503 dependency_unavailable`, como I10. |
 | G9 | Sin key, o con `LLM_PROVIDER=fake` | Exactamente como la base. |
 | G10 | El calentamiento al arrancar | Usa solo el modelo local; no gasta cuota. |
 | G11 | El proveedor remoto entra en `panic` | Se convierte en un error y el pedido va al modelo local. |
+| G12 | Como G5, pero el modelo local responde y tampoco resuelve esas 2 (respuesta ilegible, `rating: 7`…) | Las 2 vuelven con `invalid_output`; las otras 18, válidas. `200`. |
 
 ### 3.4 Proveedores
 
@@ -281,7 +288,7 @@ Este cambio contradice documentos que no se actualizaron (T20):
 | A12 | Llamadas al remoto | Una sola por pedido, sin repartir en `LLM_ITEMS_PER_CALL`: la cuota es por pedido, y así una curación gasta unos 107 de 500. `LLM_BATCH_SIZE` queda en 20, para que el respaldo local siga entrando en los 90 s del sanitizer. | §3.1 |
 | A13 | Cuota | La controla el adaptador, en memoria: 500 intentos por día del Pacífico y una llamada cada 4 s como mínimo. Con la cuota agotada o una espera de más de 10 s, el pedido va al local. | §4 |
 | A14 | Pausas | Tras un error, el remoto se pausa según el tipo (tabla de la §3.2). Se loguea al entrar y al salir. | §3.2, §4.3 |
-| A15 | Respaldo | Error del remoto → el pedido completo va al local. Ítems inválidos → solo esos. Pedido cancelado por el cliente → sin respaldo. | §3.1 |
+| A15 | Respaldo | Error del remoto → el pedido completo va al local. Ítems inválidos → solo esos; si el local no está disponible para ellos, el pedido completo es `503` (corregido el 2026-12-08; antes quedaban `invalid_output`). Pedido cancelado por el cliente → sin respaldo. | §3.1 |
 | A16 | Justificación pedida | Tope de 120 caracteres en el esquema (antes 80). Una oración completa, terminada en punto, de 18 palabras como máximo, sin comillas, parafraseando. | §5.1 |
 | A17 | Justificación cortada | Si mide 120 runas o más y no termina en `.!?`, se recorta en el último fin de oración de la segunda mitad o en el último espacio con "…". | §5.2 |
 | A18 | Key opcional | Sin definir o vacía, el remoto está apagado (excepción a S2). Sale de `SANITIZER_GEMINI_API_KEY` del `.env`, que no se versiona. | §6 |
@@ -292,8 +299,9 @@ Este cambio contradice documentos que no se actualizaron (T20):
 
 | Requisito | Dónde |
 |---|---|
-| RF-SAN-10 (nota 1..5 y justificación) | §3, §5; G1–G11, J1–J7 |
+| RF-SAN-10 (nota 1..5 y justificación) | §3, §5; G1–G12, J1–J7 |
 | 05 §5 (API) | Sin cambios en el contrato del endpoint; §11 para la parte de configuración |
+| 02 V2 y 06 §3, regla 8 (`503` se reintenta; `invalid_output` se elimina) | §3.1 (paso 5), G6, G12 |
 | 03 §5 (configuración) | §6 |
 | 03 §7 (logs) | §7 |
 | 03 §8 (redes) | §6, A19; pendiente en §11 |

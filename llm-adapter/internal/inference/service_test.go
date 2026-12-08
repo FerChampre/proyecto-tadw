@@ -358,21 +358,121 @@ func TestRemotoConItemsInvalidos_SoloEsosVanAlLocal(t *testing.T) {
 	}
 }
 
-func TestRemotoConItemsInvalidos_SiElLocalFallaSeConservanLosDemas(t *testing.T) {
-	local := &scripted{respond: func(context.Context, []provider.Item) ([]provider.Output, error) {
-		return nil, fmt.Errorf("%w: ollama caído", provider.ErrUnavailable)
-	}}
-	remote := &scripted{respond: func(_ context.Context, items []provider.Item) ([]provider.Output, error) {
+// remoteWithTwoInvalid es un remoto que resuelve r0, r2 y r4, y deja r1 (nota fuera de
+// rango) y r3 (sin justificación) inválidos.
+func remoteWithTwoInvalid() *scripted {
+	return &scripted{respond: func(_ context.Context, items []provider.Item) ([]provider.Output, error) {
 		outs := validOutputs(items)
 		outs[1].Rating = []byte("0")
+		outs[3].Justification = nil
 		return outs, nil
 	}}
-	results, stats, err := newRemoteService(local, remote, 500).Infer(context.Background(), makeItems(3))
-	if err != nil {
-		t.Fatal(err)
+}
+
+// G6: si el modelo local no puede atender los ítems que el remoto dejó inválidos, no
+// queda modelo para ellos. Es falta de disponibilidad: el pedido entero falla, sin
+// resultados parciales, y no vuelve como invalid_output (que el sanitizer eliminaría).
+func TestRemotoConItemsInvalidos_SinModeloLocalFallaElPedido(t *testing.T) {
+	for name, tc := range map[string]struct {
+		respond func(context.Context, []provider.Item) ([]provider.Output, error)
+		want    error
+	}{
+		"ollama caído": {
+			respond: func(context.Context, []provider.Item) ([]provider.Output, error) {
+				return nil, fmt.Errorf("%w: conexión rechazada", provider.ErrUnavailable)
+			},
+			want: provider.ErrUnavailable,
+		},
+		"timeout local": {
+			respond: func(ctx context.Context, _ []provider.Item) ([]provider.Output, error) {
+				<-ctx.Done() // no responde dentro de LLM_TIMEOUT_S
+				return nil, fmt.Errorf("%w: timeout", provider.ErrUnavailable)
+			},
+			want: provider.ErrUnavailable,
+		},
+		"configuración": {
+			respond: func(context.Context, []provider.Item) ([]provider.Output, error) {
+				return nil, fmt.Errorf("%w: status 404", provider.ErrConfig)
+			},
+			want: provider.ErrConfig,
+		},
+	} {
+		local, remote := &scripted{respond: tc.respond}, remoteWithTwoInvalid()
+		service := newRemoteService(local, remote, 500)
+		service.timeout = 20 * time.Millisecond
+		results, stats, err := service.Infer(context.Background(), makeItems(5))
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("%s: err = %v, want %v", name, err, tc.want)
+		}
+		if results != nil {
+			t.Fatalf("%s: con error no hay resultados parciales: %+v", name, results)
+		}
+		if remote.calls.Load() != 1 || local.calls.Load() != 1 {
+			t.Fatalf("%s: llamadas: remoto %d, local %d", name, remote.calls.Load(), local.calls.Load())
+		}
+		if stats.RemoteCalls != 1 || stats.LocalItems != 2 || stats.Calls != 1 {
+			t.Fatalf("%s: stats %+v", name, stats)
+		}
 	}
-	if results[0].Error != nil || results[1].Error == nil || results[2].Error != nil || stats.Invalid != 1 {
-		t.Fatalf("results %+v, stats %+v", results, stats)
+}
+
+// G12: si el modelo local responde pero tampoco resuelve los ítems inválidos del remoto,
+// esos ítems vuelven con invalid_output y el pedido sale bien, con los demás válidos.
+func TestRemotoConItemsInvalidos_SiElLocalTampocoLosResuelveSonInvalidOutput(t *testing.T) {
+	for name, tc := range map[string]struct {
+		respond    func(context.Context, []provider.Item) ([]provider.Output, error)
+		unreadable int
+	}{
+		"respuesta ilegible": {
+			respond: func(context.Context, []provider.Item) ([]provider.Output, error) {
+				return nil, fmt.Errorf("%w: no es JSON", provider.ErrUnreadable)
+			},
+			unreadable: 1,
+		},
+		"nota fuera de rango": {
+			respond: func(_ context.Context, items []provider.Item) ([]provider.Output, error) {
+				outs := validOutputs(items)
+				for i := range outs {
+					outs[i].Rating = []byte("7")
+				}
+				return outs, nil
+			},
+		},
+	} {
+		local, remote := &scripted{respond: tc.respond}, remoteWithTwoInvalid()
+		results, stats, err := newRemoteService(local, remote, 500).Infer(context.Background(), makeItems(5))
+		if err != nil {
+			t.Fatalf("%s: el modelo respondió, no es falta de disponibilidad: %v", name, err)
+		}
+		if len(results) != 5 {
+			t.Fatalf("%s: %d resultados", name, len(results))
+		}
+		for i, result := range results {
+			broken := i == 1 || i == 3
+			if result.ID != fmt.Sprintf("r%d", i) || (result.Error != nil) != broken {
+				t.Fatalf("%s: posición %d: %+v", name, i, result)
+			}
+			if broken && (*result.Error != ErrorInvalidOutput || result.Rating != nil || result.Justification != nil) {
+				t.Fatalf("%s: posición %d: %+v", name, i, result)
+			}
+		}
+		if stats.RemoteCalls != 1 || stats.LocalItems != 2 || stats.Calls != 1 ||
+			stats.Invalid != 2 || stats.Unreadable != tc.unreadable {
+			t.Fatalf("%s: stats %+v", name, stats)
+		}
+	}
+}
+
+// Si el cliente corta mientras el local reintenta los inválidos del remoto, se devuelve
+// el error del contexto, no ErrUnavailable.
+func TestRemotoConItemsInvalidos_ClienteQueCortaDuranteElRespaldo(t *testing.T) {
+	local := &scripted{delay: time.Hour}
+	service := newRemoteService(local, remoteWithTwoInvalid(), 500)
+	service.timeout = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, _, err := service.Infer(ctx, makeItems(5)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
 	}
 }
 
