@@ -11,7 +11,7 @@ import (
 
 const initialIndexBackoff = time.Second
 
-// AuditIndexModels returns the 4 query and sorting indexes for audit_records.
+// AuditIndexModels returns the 5 query and sorting indexes for audit_records.
 func AuditIndexModels() []mongo.IndexModel {
 	return []mongo.IndexModel{
 		{
@@ -37,6 +37,15 @@ func AuditIndexModels() []mongo.IndexModel {
 		{
 			Keys: bson.D{
 				{Key: "collection", Value: 1},
+				{Key: "occurred_at", Value: -1},
+				{Key: "_id", Value: 1},
+			},
+		},
+		{
+			// Filter used by /audit when a summary row is selected.
+			Keys: bson.D{
+				{Key: "category", Value: 1},
+				{Key: "action", Value: 1},
 				{Key: "occurred_at", Value: -1},
 				{Key: "_id", Value: 1},
 			},

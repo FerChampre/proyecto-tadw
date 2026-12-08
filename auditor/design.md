@@ -63,7 +63,8 @@ Restricciones técnicas del entorno:
     2. `{ document_id: 1, occurred_at: -1, _id: 1 }`
     3. `{ source: 1, occurred_at: -1, _id: 1 }`
     4. `{ collection: 1, occurred_at: -1, _id: 1 }`
-- **Justificación:** Una sola agregación garantiza que `total` corresponda exactamente al conjunto paginado incluso durante la ingesta en vivo, y ubicar `$sort` antes de `$facet` permite que MongoDB aproveche los 4 índices para el ordenamiento en vez de ordenar en memoria dentro de `$facet`. No se crea un índice `{ category: 1, action: 1 }` porque el `$group` de `/v1/summary` recorre igual toda la colección (unos 14.000 documentos) y no se beneficia de él. La creación en segundo plano mantiene `/health` y el arranque resilientes si MongoDB tarda.
+    5. `{ category: 1, action: 1, occurred_at: -1, _id: 1 }`
+- **Justificación:** Una sola agregación garantiza que `total` corresponda exactamente al conjunto paginado incluso durante la ingesta en vivo, y ubicar `$sort` antes de `$facet` permite que MongoDB aproveche los índices para el ordenamiento en vez de ordenar en memoria dentro de `$facet`. El índice 5 cubre el filtro por `category` y `action` que usa `/audit` al elegir una fila del resumen: sin él, MongoDB recorre el índice 1 entero (unos 14.000 documentos) y descarta los que no coinciden; con él, lee solo los de esa categoría y acción, ya ordenados. Con un filtro solo por `category` usa el prefijo del índice para filtrar y ordena en memoria ese subconjunto. `/v1/summary` no lo aprovecha, porque su `$group` recorre igual toda la colección. La creación en segundo plano mantiene `/health` y el arranque resilientes si MongoDB tarda.
 - **Alternativas descartadas:** `CountDocuments` + `Find` por separado (pueden diferir durante la ingesta en vivo).
 
 ### 7. Consumidor AMQP simple sobre `auditor.curation-changes`
