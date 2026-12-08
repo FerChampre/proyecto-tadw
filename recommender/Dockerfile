@@ -11,7 +11,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-RUN mkdir -p /data/model
+RUN groupadd --gid 10001 appuser && \
+    useradd --uid 10001 --gid 10001 --shell /sbin/nologin --no-create-home appuser && \
+    mkdir -p /data/model && \
+    chown -R appuser:appuser /app /data/model
+
+USER appuser
 
 EXPOSE 8000
 

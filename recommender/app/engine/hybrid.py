@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from typing import Callable
 
 import numpy as np
 
@@ -14,6 +15,8 @@ from app.engine.collaborative_model import ALSModel
 from app.engine.content_model import ContentModel
 
 logger = logging.getLogger(__name__)
+
+PRECOMPUTED_USER_TOP_K = 50
 
 
 class HybridRecommender:
@@ -29,6 +32,7 @@ class HybridRecommender:
         user_ratings: dict[str, dict[int, tuple[int, float | None]]],
         min_user_ratings: int = 5,
         collab_weight: float = 0.85,
+        top_cache_k: int = PRECOMPUTED_USER_TOP_K,
     ) -> None:
         self._lock = threading.RLock()
         self.movie_ids = movie_ids
@@ -40,7 +44,86 @@ class HybridRecommender:
         self.user_ratings = user_ratings
         self.min_user_ratings = min_user_ratings
         self.collab_weight = float(collab_weight)
+        self.top_cache_k = top_cache_k
         self.online_users: dict[str, tuple[float, np.ndarray]] = {}
+        self._user_top_cache: dict[str, list[tuple[int, float]]] = {}
+        self._build_user_top_cache()
+
+    def _score_to_top_list(
+        self,
+        raw_preds: np.ndarray,
+        seen_indices: set[int],
+        limit: int,
+    ) -> list[tuple[int, float]]:
+        n_items = len(self.movie_ids)
+        available = n_items - len(seen_indices)
+        take = min(limit, available)
+        if take <= 0:
+            return []
+
+        als_norm = np.clip((raw_preds - 1.0) / 4.0, 0.0, 1.0)
+        scores = self.collab_weight * als_norm + (1.0 - self.collab_weight) * self.baseline.wr_norm
+
+        if seen_indices:
+            seen_arr = np.fromiter(seen_indices, dtype=np.int32, count=len(seen_indices))
+            scores = scores.copy()
+            scores[seen_arr] = -1.0
+
+        if available > take * 2:
+            cand_idx = np.argpartition(-scores, take)[:take]
+            top_idx = cand_idx[np.argsort(-scores[cand_idx], kind="stable")]
+        else:
+            top_idx = np.argsort(-scores, kind="stable")[:take]
+
+        return [(int(idx), float(scores[int(idx)])) for idx in top_idx]
+
+    def _build_user_top_cache(self, batch_size: int = 256) -> None:
+        """Precompute Top-K personalized recommendations per eligible user for O(1) HTTP reads."""
+        n_items = len(self.movie_ids)
+        if n_items == 0 or not self.user_id_to_idx:
+            return
+
+        eligible: list[tuple[str, int, set[int]]] = []
+        for uid, u_idx in self.user_id_to_idx.items():
+            seen_map = self.user_ratings.get(uid)
+            if seen_map and len(seen_map) >= self.min_user_ratings and len(seen_map) < n_items:
+                eligible.append((uid, u_idx, set(seen_map.keys())))
+
+        if not eligible:
+            return
+
+        q_t = self.als.Q.T  # (k, N_items) float32
+        bi = self.als.bi
+        wr_norm = self.baseline.wr_norm
+        w_c = np.float32(self.collab_weight)
+        w_b = np.float32(1.0 - self.collab_weight)
+        mu = np.float32(self.als.mu)
+
+        for start in range(0, len(eligible), batch_size):
+            batch = eligible[start : start + batch_size]
+            u_indices = np.array([item[1] for item in batch], dtype=np.int32)
+            p_batch = self.als.P[u_indices]  # (B, k)
+            bu_batch = self.als.bu[u_indices]  # (B,)
+
+            raw_batch = (mu + bu_batch[:, None]) + bi[None, :] + (p_batch @ q_t)
+            als_norm = np.clip((raw_batch - np.float32(1.0)) / np.float32(4.0), np.float32(0.0), np.float32(1.0))
+            scores_batch = w_c * als_norm + w_b * wr_norm[None, :]
+
+            for row_pos, (uid, _, seen_indices) in enumerate(batch):
+                row_scores = scores_batch[row_pos]
+                if seen_indices:
+                    seen_arr = np.fromiter(seen_indices, dtype=np.int32, count=len(seen_indices))
+                    row_scores[seen_arr] = -1.0
+                available = n_items - len(seen_indices)
+                take = min(self.top_cache_k, available)
+                if take <= 0:
+                    continue
+                if available > take * 2:
+                    cand_idx = np.argpartition(-row_scores, take)[:take]
+                    top_idx = cand_idx[np.argsort(-row_scores[cand_idx], kind="stable")]
+                else:
+                    top_idx = np.argsort(-row_scores, kind="stable")[:take]
+                self._user_top_cache[uid] = [(int(idx), float(row_scores[int(idx)])) for idx in top_idx]
 
     @classmethod
     def fit(cls, dataset: DatasetBundle, settings: Settings) -> "HybridRecommender":
@@ -103,7 +186,7 @@ class HybridRecommender:
         )
 
     def recommend_for_user(self, user_id: str, limit: int) -> tuple[str, list[tuple[str, float]]]:
-        """Return (strategy, [(movie_id, score), ...]) excluding already-rated movies."""
+        """Return (strategy, [(movie_id, score), ...]) in O(1) from precomputed Top-K cache."""
         with self._lock:
             seen_map = self.user_ratings.get(user_id)
             seen_indices = set(seen_map.keys()) if seen_map else set()
@@ -114,6 +197,12 @@ class HybridRecommender:
             # Cold-start user fallback
             if len(seen_indices) < self.min_user_ratings:
                 return "popular_fallback", self._popular_excluding(seen_indices, limit)
+
+            cached = self._user_top_cache.get(user_id)
+            if cached is not None and limit <= len(cached):
+                return "personalized", [
+                    (self.movie_ids[idx], score) for idx, score in cached[:limit]
+                ]
 
             online = self.online_users.get(user_id)
             if online is not None:
@@ -126,27 +215,9 @@ class HybridRecommender:
                 pu_u = self.als.P[u_idx]
 
             raw_preds = self.als.predict_all_for_vector(bu_u, pu_u)
-            als_norm = np.clip((raw_preds - 1.0) / 4.0, 0.0, 1.0)
-            scores = self.collab_weight * als_norm + (1.0 - self.collab_weight) * self.baseline.wr_norm
-
-            if seen_indices:
-                seen_arr = np.fromiter(seen_indices, dtype=np.int32, count=len(seen_indices))
-                scores = scores.copy()
-                scores[seen_arr] = -1.0
-
-            available = n_items - len(seen_indices)
-            take = min(limit, available)
-            if take <= 0:
-                return "personalized", []
-
-            if available > take * 2:
-                cand_idx = np.argpartition(-scores, take)[:take]
-                top_idx = cand_idx[np.argsort(-scores[cand_idx], kind="stable")]
-            else:
-                top_idx = np.argsort(-scores, kind="stable")[:take]
-
-            items = [(self.movie_ids[int(idx)], float(scores[int(idx)])) for idx in top_idx]
-            return "personalized", items
+            top = self._score_to_top_list(raw_preds, seen_indices, max(limit, self.top_cache_k))
+            self._user_top_cache[user_id] = top
+            return "personalized", [(self.movie_ids[idx], score) for idx, score in top[:limit]]
 
     def _popular_excluding(self, seen_indices: set[int], limit: int) -> list[tuple[str, float]]:
         items: list[tuple[str, float]] = []
@@ -201,8 +272,9 @@ class HybridRecommender:
         movie_id: str,
         rating: int,
         timestamp: float | None,
+        on_before_commit: Callable[[], None] | None = None,
     ) -> bool:
-        """Idempotently incorporate a stored review and update the user vector via ridge fold-in."""
+        """Idempotently incorporate a stored review; calls on_before_commit before mutating RAM."""
         if not (1 <= rating <= 5):
             return False
         m_idx = self.movie_id_to_idx.get(movie_id)
@@ -210,8 +282,8 @@ class HybridRecommender:
             return False
 
         with self._lock:
-            user_map = self.user_ratings.setdefault(user_id, {})
-            existing = user_map.get(m_idx)
+            existing_map = self.user_ratings.get(user_id, {})
+            existing = existing_map.get(m_idx)
             if existing is not None:
                 _, old_ts = existing
                 if old_ts is not None and timestamp is not None and timestamp < old_ts:
@@ -221,14 +293,27 @@ class HybridRecommender:
                 if old_ts == timestamp and existing[0] == rating:
                     return False
 
-            user_map[m_idx] = (int(rating), timestamp)
+            candidate_map = dict(existing_map)
+            candidate_map[m_idx] = (int(rating), timestamp)
 
-            item_arr = np.fromiter(user_map.keys(), dtype=np.int32, count=len(user_map))
+            item_arr = np.fromiter(candidate_map.keys(), dtype=np.int32, count=len(candidate_map))
             rating_arr = np.fromiter(
-                (val[0] for val in user_map.values()),
+                (val[0] for val in candidate_map.values()),
                 dtype=np.float32,
-                count=len(user_map),
+                count=len(candidate_map),
             )
             bu_u, pu_u = self.als.fold_in_user(item_arr, rating_arr)
+            new_top: list[tuple[int, float]] | None = None
+            if len(candidate_map) >= self.min_user_ratings:
+                raw_preds = self.als.predict_all_for_vector(bu_u, pu_u)
+                new_top = self._score_to_top_list(raw_preds, set(candidate_map.keys()), self.top_cache_k)
+
+            # Persist durable delta before mutating in-memory state so retries never skip disk write.
+            if on_before_commit is not None:
+                on_before_commit()
+
+            self.user_ratings[user_id] = candidate_map
             self.online_users[user_id] = (bu_u, pu_u)
+            if new_top is not None:
+                self._user_top_cache[user_id] = new_top
             return True

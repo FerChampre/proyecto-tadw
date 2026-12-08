@@ -6,6 +6,8 @@ import json
 import time
 from pathlib import Path
 
+from scipy.sparse import csc_matrix
+
 from app.config import Settings
 from app.data.validation import DatasetBundle, MovieRecord, RatingRecord
 from app.engine.hybrid import HybridRecommender
@@ -159,3 +161,27 @@ def test_search_index_ranking_filters_latency_and_v2_persistence(tmp_path: Path)
     manifest["schema_version"] = 1
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert has_valid_model(tmp_path) is False
+
+    # 7. SearchIndex uses CSC storage and filters English stopwords safely
+    assert isinstance(loaded.content.search_index.matrix, csc_matrix)
+    stop_hits = loaded.search_movies(query="the dream in mind", limit=2)
+    assert stop_hits and stop_hits[0][0] == f"{1:024x}"
+
+
+def test_apply_review_aborts_atomically_if_persist_fails(tmp_path: Path) -> None:
+    cfg = Settings(model_dir=tmp_path, min_user_ratings=5, als_factors=4, als_iters=8)
+    engine = HybridRecommender.fit(_sample_bundle(), cfg)
+
+    def _boom() -> None:
+        raise OSError("disk full")
+
+    try:
+        engine.apply_review("usr_0002", f"{1:024x}", 5, 1700000100.0, on_before_commit=_boom)
+        assert False, "Expected OSError"
+    except OSError:
+        pass
+
+    # In-memory state must remain untouched so a redelivery succeeds
+    assert 0 not in engine.user_ratings["usr_0002"]
+    assert engine.apply_review("usr_0002", f"{1:024x}", 5, 1700000100.0) is True
+    assert 0 in engine.user_ratings["usr_0002"]

@@ -86,11 +86,20 @@ async def _measure_http_latencies(engine: HybridRecommender, cfg: Settings) -> d
     transport = httpx.ASGITransport(app=app)
     user_latencies: list[float] = []
     movie_latencies: list[float] = []
+    search_latencies: list[float] = []
+
+    search_queries = [
+        "/v1/search?q=dream+action&genre=Sci-Fi&year_from=1990&year_to=2020&limit=8",
+        "/v1/search?q=love+family+comedy&genre=Comedy&limit=8",
+        "/v1/search?q=dark+mystery+crime&genre=Thriller&year_from=1980&limit=8",
+        "/v1/search?genre=Drama&year_from=2000&year_to=2015&limit=8",
+    ]
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         # Warmup
         await client.get(f"/v1/users/{sample_users[0]}/recommendations?limit=10")
         await client.get(f"/v1/movies/{sample_movies[0]}/similar?limit=10")
+        await client.get(search_queries[0])
 
         for uid in sample_users:
             t0 = time.perf_counter()
@@ -104,6 +113,13 @@ async def _measure_http_latencies(engine: HybridRecommender, cfg: Settings) -> d
             assert r.status_code == 200
             movie_latencies.append((time.perf_counter() - t0) * 1000.0)
 
+        for idx in range(200):
+            url = search_queries[idx % len(search_queries)]
+            t0 = time.perf_counter()
+            r = await client.get(url)
+            assert r.status_code == 200
+            search_latencies.append((time.perf_counter() - t0) * 1000.0)
+
     def _stats(vals: list[float]) -> dict[str, float]:
         arr = np.array(vals, dtype=np.float64)
         return {
@@ -116,6 +132,7 @@ async def _measure_http_latencies(engine: HybridRecommender, cfg: Settings) -> d
     return {
         "user_recommendations": _stats(user_latencies),
         "similar_movies": _stats(movie_latencies),
+        "search": _stats(search_latencies),
     }
 
 
@@ -236,6 +253,7 @@ def main() -> None:
     assert test_rmse < 1.0, f"Expected test RMSE < 1.0, got {test_rmse:.4f}"
     assert latencies["user_recommendations"]["p99_ms"] < 100.0
     assert latencies["similar_movies"]["p99_ms"] < 100.0
+    assert latencies["search"]["p99_ms"] < 50.0
 
 
 if __name__ == "__main__":

@@ -55,6 +55,10 @@ async def test_cold_start_trains_saves_and_publishes_indexed(tmp_path: Path) -> 
     assert state_client.published == 0
 
     await coord.handle_state("curation_finished", message_id="m2")
+    # Regressive transition curation_finished -> curation_started must be ignored
+    await coord.handle_state("curation_started", message_id="m_regress")
+    assert coord.state == "curation_finished"
+
     assert coord._activation_task is not None
     await coord._activation_task
 

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 from fastapi import APIRouter, Query, Request
 
 from app.api.errors import APIError
@@ -14,8 +12,7 @@ from app.api.schemas import (
     SimilarMoviesResponse,
     UserRecommendationsResponse,
 )
-
-OBJECT_ID_RE = re.compile(r"^[0-9a-f]{24}$")
+from app.data.validation import OBJECT_ID_RE
 
 CLOSED_GENRES: frozenset[str] = frozenset(
     {
@@ -36,7 +33,6 @@ CLOSED_GENRES: frozenset[str] = frozenset(
         "musical",
         "mystery",
         "news",
-        "reality-tv",
         "romance",
         "sci-fi",
         "short",
@@ -75,7 +71,7 @@ def _require_ready_engine(request: Request):
     "/v1/users/{user_id}/recommendations",
     response_model=UserRecommendationsResponse,
 )
-async def get_user_recommendations(
+def get_user_recommendations(
     user_id: str,
     request: Request,
     limit: int = Query(default=10, ge=1, le=50),
@@ -93,7 +89,7 @@ async def get_user_recommendations(
     "/v1/movies/{movie_id}/similar",
     response_model=SimilarMoviesResponse,
 )
-async def get_similar_movies(
+def get_similar_movies(
     movie_id: str,
     request: Request,
     limit: int = Query(default=10, ge=1, le=50),
@@ -125,12 +121,12 @@ async def get_similar_movies(
     "/v1/search",
     response_model=SearchMoviesResponse,
 )
-async def search_movies(
+def search_movies(
     request: Request,
     q: str = Query(default="", max_length=300),
     genre: str | None = Query(default=None, max_length=40),
-    year_from: int | None = Query(default=None, ge=1880, le=2100),
-    year_to: int | None = Query(default=None, ge=1880, le=2100),
+    year_from: int | None = Query(default=None, ge=1870, le=2100),
+    year_to: int | None = Query(default=None, ge=1870, le=2100),
     limit: int = Query(default=8, ge=1, le=50),
 ) -> SearchMoviesResponse:
     """In-memory TF-IDF + structured filter search returning movie IDs in < 50 ms."""

@@ -103,10 +103,21 @@ def test_search_endpoint_and_error_contracts(tmp_path: Path) -> None:
         assert r_empty.status_code == 400
         assert r_empty.json()["error"]["code"] == "invalid_request"
 
-        # Invalid genre -> 400 invalid_request
+        # Invalid genre (including removed Reality-TV) -> 400 invalid_request
         r_bad_genre = client.get("/v1/search?genre=NotAGenre")
         assert r_bad_genre.status_code == 400
         assert r_bad_genre.json()["error"]["code"] == "invalid_request"
+
+        r_reality = client.get("/v1/search?genre=Reality-TV")
+        assert r_reality.status_code == 400
+        assert r_reality.json()["error"]["code"] == "invalid_request"
+
+        # Year bounds: 1870 accepted, 1869 rejected
+        r_year_ok = client.get("/v1/search?year_from=1870&year_to=2010")
+        assert r_year_ok.status_code == 200
+        r_year_bad = client.get("/v1/search?year_from=1869")
+        assert r_year_bad.status_code == 400
+        assert r_year_bad.json()["error"]["code"] == "invalid_request"
 
         # Inverted year range -> 400 invalid_request
         r_bad_years = client.get("/v1/search?year_from=2020&year_to=2010")
