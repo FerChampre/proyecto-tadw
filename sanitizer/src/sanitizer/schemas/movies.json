@@ -4,7 +4,7 @@
     "required": ["_id", "title", "genres", "plot", "type", "imdb"],
     "properties": {
       "_id":       { "bsonType": "objectId" },
-      "title":     { "bsonType": "string", "pattern": "^\\S+( \\S+)*$" },
+      "title":     { "bsonType": "string", "pattern": "^\\S+( \\S+)*\\z" },
       "year":      { "bsonType": ["int", "long", "null"], "minimum": 1870 },
       "runtime":   { "bsonType": ["int", "long", "null"], "minimum": 1 },
       "genres":    {

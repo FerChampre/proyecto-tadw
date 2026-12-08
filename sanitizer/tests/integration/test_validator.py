@@ -130,6 +130,16 @@ def test_F9_3_rechaza_una_resena_con_user_id_fuera_de_rango(
     assert mongo_db["reviews"].count_documents({}) == 0
 
 
+def test_rechaza_un_user_id_con_salto_de_linea_final(
+    store: MongoStore, mongo_db: Database[Any]
+) -> None:
+    # El patrón termina en `\z`: con `$`, Mongo aceptaría el `\n` final (06 §3.1).
+    error = _rejected(mongo_db, "reviews", _review(user_id="usr_0001\n"))
+
+    assert error.code == DOCUMENT_VALIDATION_FAILURE
+    assert mongo_db["reviews"].count_documents({}) == 0
+
+
 def test_F9_4_acepta_una_resena_como_la_de_catalog_api(
     store: MongoStore, mongo_db: Database[Any]
 ) -> None:
@@ -158,6 +168,14 @@ def test_movies_acepta_una_pelicula_valida_y_rechaza_titulo_con_espacios(
     mongo_db["movies"].insert_one(_movie())
 
     error = _rejected(mongo_db, "movies", _movie(title=" Metropolis ", imdb={"id": 2}))
+
+    assert error.code == DOCUMENT_VALIDATION_FAILURE
+
+
+def test_movies_rechaza_titulo_con_salto_de_linea_final(
+    store: MongoStore, mongo_db: Database[Any]
+) -> None:
+    error = _rejected(mongo_db, "movies", _movie(title="Metropolis\n"))
 
     assert error.code == DOCUMENT_VALIDATION_FAILURE
 
