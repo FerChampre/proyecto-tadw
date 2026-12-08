@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 const (
@@ -44,4 +45,9 @@ func writeError(writer http.ResponseWriter, status int, code, message string, de
 			Details: details,
 		},
 	})
+}
+
+func writeMethodNotAllowed(writer http.ResponseWriter, allowed ...string) {
+	writer.Header().Set("Allow", strings.Join(allowed, ", "))
+	writeError(writer, http.StatusMethodNotAllowed, ErrCodeInvalidRequest, "method not allowed", nil)
 }

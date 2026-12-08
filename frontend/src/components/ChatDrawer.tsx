@@ -45,7 +45,7 @@ export function ChatDrawer() {
   const { userId, user } = useActiveUser();
   const { features, recheck } = useSystemStatus();
   const { chatOpen, closeChat } = useChatDrawer();
-  const canChat = features.recommendations;
+  const canChat = features.chat;
 
   const titleId = useId();
   const drawerRef = useRef<HTMLElement>(null);

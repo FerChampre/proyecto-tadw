@@ -160,7 +160,11 @@ function freshDb(): MockDb {
 let db = freshDb();
 
 function featuresFor(state: SystemState) {
-  return { vote: state === "curation_finished" || state === "indexed", recommendations: state === "indexed" };
+  return {
+    vote: state === "curation_finished" || state === "indexed",
+    recommendations: state === "indexed",
+    chat: state === "indexed",
+  };
 }
 
 // ---------------------------------------------------------------------------

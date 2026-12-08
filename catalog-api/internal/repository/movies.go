@@ -13,6 +13,8 @@ import (
 )
 
 // BuildListMoviesFilter builds the MongoDB filter for movie catalog queries.
+// Uses token-delimited regex for genres so canonical arrays and uncurated string/whitespace
+// values both match during cold start without false positives (e.g., Music vs Musical).
 func BuildListMoviesFilter(query, genre string) bson.M {
 	filter := bson.M{}
 	if query != "" {
@@ -22,7 +24,9 @@ func BuildListMoviesFilter(query, genre string) bson.M {
 		}
 	}
 	if genre != "" {
-		filter["genres"] = genre
+		filter["genres"] = bson.M{
+			"$regex": `(?:^|[,|/])\s*` + regexp.QuoteMeta(genre) + `\s*(?:$|[,|/])`,
+		}
 	}
 	return filter
 }

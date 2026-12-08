@@ -16,6 +16,7 @@ const (
 type Features struct {
 	Vote            bool `json:"vote"`
 	Recommendations bool `json:"recommendations"`
+	Chat            bool `json:"chat"`
 }
 
 // Parse converts a published system.state string to a valid State.
@@ -60,9 +61,11 @@ func (tracker *Tracker) Current() State {
 func (tracker *Tracker) Features() Features {
 	current := tracker.Current()
 	curationDone := current == CurationFinished || current == Indexed
+	indexed := current == Indexed
 	return Features{
 		Vote:            curationDone,
-		Recommendations: current == Indexed,
+		Recommendations: indexed,
+		Chat:            indexed,
 	}
 }
 
@@ -84,7 +87,7 @@ func (tracker *Tracker) CanTranslate() bool {
 
 // CanChat reports whether conversational chatbot endpoints are enabled (indexed only).
 func (tracker *Tracker) CanChat() bool {
-	return tracker.Current() == Indexed
+	return tracker.Features().Chat
 }
 
 // Apply updates the state from a system.state message.
