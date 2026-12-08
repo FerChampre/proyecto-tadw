@@ -161,6 +161,7 @@ Se deriva de las tablas de [01-modelo-canonico.md](01-modelo-canonico.md) §3.1 
 - **Tipos:** el de 01 para cada campo; `null` solo donde la columna "Nulo" de 01 dice "sí".
 - **`required`:** solo los campos que 01 declara no nulos **y** que están en todos los documentos curados. Como los campos ausentes no se materializan (§2.7), las listas opcionales (`cast`, `directors`, `writers`, `countries`, `languages`) no son `required`: si están, tienen que ser arreglos de strings.
 - **Enteros:** se aceptan `int` y `long`, porque cada lenguaje escribe los enteros con un tamaño distinto (por ejemplo, Go escribe `long`).
+- **Patrones:** terminan en `\z` (fin del texto) y no en `$`, porque en los regex de Mongo `$` también acepta un salto de línea final: con `$`, `"usr_0001\n"` pasaría el validador.
 - **Lo que no se puede expresar** queda garantizado por las reglas y por las postcondiciones del `sanitizer`: el máximo de `year` (el validador es estático y no conoce el "año actual"), el decimal único de `imdb.rating`, y que nombre y email sean los mismos en todas las reseñas de un usuario.
 - Los campos fuera del contrato (D8) se permiten sin restricciones.
 
@@ -173,7 +174,7 @@ Se deriva de las tablas de [01-modelo-canonico.md](01-modelo-canonico.md) §3.1 
     "required": ["_id", "title", "genres", "plot", "type", "imdb"],
     "properties": {
       "_id":       { "bsonType": "objectId" },
-      "title":     { "bsonType": "string", "pattern": "^\\S+( \\S+)*$" },
+      "title":     { "bsonType": "string", "pattern": "^\\S+( \\S+)*\\z" },
       "year":      { "bsonType": ["int", "long", "null"], "minimum": 1870 },
       "runtime":   { "bsonType": ["int", "long", "null"], "minimum": 1 },
       "genres":    {
@@ -220,7 +221,7 @@ Se deriva de las tablas de [01-modelo-canonico.md](01-modelo-canonico.md) §3.1 
       "_id":           { "bsonType": "objectId" },
       "movie_id":      { "bsonType": "objectId" },
       "user_id":       { "bsonType": "string",
-                         "pattern": "^usr_(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|1[0-9]{3}|2000)$" },
+                         "pattern": "^usr_(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|1[0-9]{3}|2000)\\z" },
       "user_name":     { "bsonType": "string" },
       "user_email":    { "bsonType": "string" },
       "rating":        { "bsonType": ["int", "long"], "minimum": 1, "maximum": 5 },
