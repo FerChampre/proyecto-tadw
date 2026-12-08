@@ -172,6 +172,7 @@ Cada fase es una función `snapshot → list[Change]`. Los tests arman los docum
 - **Cierra con:**
   - Casos **F5.1–F5.6** y **F5.9**. F5.7 se cubre en T18 y T23.
   - Un `id` que no se pidió se ignora.
+  - Cada reseña eliminada por salida inválida del LLM loguea un `warn` con su `review_id`, `category` y `reason`; las que se eliminan por no tener texto útil (F5.6), no.
   - Una imputación hace un `$set` de `rating` y `rating_source` con un solo registro.
 
 ### T12 — F6: películas duplicadas

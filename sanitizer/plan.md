@@ -213,7 +213,7 @@ Sigue las reglas de JSON de 03 §3 y 04 §5.3, con un `json.JSONEncoder` propio:
 - **Reintento sin límite del mismo lote** (`warn` en cada uno) ante `503`, timeout o error de red. Ante un `503` la espera es fija, de `LLM_ADAPTER_RETRY_S` (5 s, spec A17); ante un timeout o un error de red, backoff (§5.7). Ante cualquier otro status: excepción y C7.
 - **Validación de la respuesta** (spec F5, en `f5_imputation.to_changes`, código puro):
   - Imputar solo si `type(rating) is int`, `1 <= rating <= 5` y `justification` es un string no vacío.
-  - Eliminar la reseña si falta en la respuesta, si trae `error` o si no cumple lo anterior.
+  - Eliminar la reseña si falta en la respuesta, si trae `error` o si no cumple lo anterior. Cada eliminación se loguea con `warn` (spec §7): `review_id`, `category` y `reason` (`invalid_output`, `missing_from_response`, `invalid_rating` o `missing_justification`), sin el texto de la reseña.
   - Un `id` que no se pidió se ignora con `warn`.
 
 ### 5.7 Reintentos (`retry.py`)
