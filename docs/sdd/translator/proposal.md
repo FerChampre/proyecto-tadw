@@ -1,0 +1,32 @@
+## Why
+
+El catálogo semilla de `DCIC-Flix26` contiene sinopsis (`plot` / `fullplot`) y reseñas de la comunidad en inglés, por lo que el enunciado (§8) y `RF-LLM-01` proponen integrar un LLM para traducir dinámicamente al español manteniendo títulos originales y nombres propios. A su vez, el `frontend` y `docs/contratos/05-apis.md` §1.1 negocian el idioma mediante la cookie HTTP `lang` (`es` o inglés por defecto sin cookie ni errores `400`), esperan pares `{value, label}` en `GET /api/genres`, leen `Content-Language` (`es` / `en`) y requieren `Vary: Cookie` en respuestas dependientes del idioma. Resolver esta capacidad mediante un microservicio dedicado `translator` en Go 1.24 con caché persistente SQLite WAL en volumen local, ciclo de vida seguro con drenado en apagado y ejecución no-root, delegando la inferencia en español al `llm-adapter` (siempre contra `ollama` local) y integrándolo con `backend`, evita llamadas repetitivas al LLM, mantiene intactas las fronteras de red y degrada limpiamente al texto original ante fallos o durante el *Cold Start*.
+
+## What Changes
+
+- Se crea el microservicio interno **`translator`** en Go 1.24 dentro de `translator/` (imagen multi-stage `golang:1.24-alpine` → `alpine:3.21` con `CGO_ENABLED=0` y usuario no-root `appuser` UID `10001` con propiedad sobre `/data/cache`), conectado únicamente a `app_net` y con volumen local `translator_cache:/data/cache` para caché persistente SQLite en modo WAL (`modernc.org/sqlite`), política LRU acotada (`CACHE_MAX_ENTRIES`), deduplicación intra-lote y `singleflight` por hash de contenido, operando exclusivamente sobre la suite cerrada `{en, es}` (bypass directo para `en` y traducción vía `llm-adapter` para `es`).
+- Se asegura la concurrencia y el apagado ordenado en `translator/internal/translation/service.go` y `translator/cmd/translator/main.go`: ejecución de lotes en segundo plano con `serviceCtx` y `sync.WaitGroup` (`Wait()`), espera HTTP cancelable con retorno inmediato `503 dependency_unavailable` si el cliente agota timeout mientras el lote en curso persiste resultados válidos en SQLite, corte entre lotes ante apagado, invocación de `cancelSvc()` antes de `server.Shutdown` y drenado con `svc.Wait()` antes de cerrar SQLite; además se suprime la variable muerta `RETRY_MAX_BACKOFF_S`.
+- Se extiende **`llm-adapter`** con el endpoint interno `POST /v1/translate`, compartiendo el semáforo global `LLM_MAX_CONCURRENCY` con `POST /v1/rating-inference` y `POST /v1/chat`, agregando `LLM_TRANSLATION_MODEL` (alineado a `*llm-model` en Compose), ejecutando 1 texto por llamada al modelo local (nunca Gemini remoto) con `json_schema` estricto y `temperature: 0`, restringido a `target_lang: "es"`, filtrando `preserve_terms` a términos presentes en el texto de entrada y añadiendo soporte determinista en `fake`.
+- Se extiende **`backend`** conforme a `docs/contratos/05-apis.md` §1.1:
+  - Mantener `CanTranslate()` internamente en `curation_finished` e `indexed` sin exponer `features.translate` en `GET /api/status`.
+  - Leer el primer valor de la cookie HTTP `lang` en `GET /api/movies/{movie_id}`, `GET /api/movies/{movie_id}/reviews`, `GET /api/users/{user_id}/reviews` y `GET /api/genres`; `"es"` activa español y la ausencia o cualquier otro valor se trata silenciosamente como `"en"` sin devolver `400`.
+  - Emitir `Vary: Cookie` únicamente en respuestas dependientes de la cookie `lang` y `Content-Language` (`es` o `en`) en ficha y reseñas, degradando a `200 OK` + `Content-Language: en` en *Cold Start* o fallo/timeout/error parcial de `translator`.
+  - Exponer `{value, label}` en `GET /api/genres` con etiquetas estáticas en español cuando `lang=es` (sin invocar al LLM), pasando `title`, `directors` y `cast` (hasta 20 términos) en `preserve_terms` al traducir `MovieDetail` (`plot` y `fullplot`) manteniendo `title` intacto.
+- Se actualiza `docker-compose.yml` para declarar el servicio `translator` (solo `<<: *llm-batch`, sin `*retry-env`), el volumen `translator_cache`, `LLM_TRANSLATION_MODEL: *llm-model` en `llm-adapter`, `TRANSLATOR_URL` y la cascada de timeouts (`nginx` `70s` > `backend` `TRANSLATOR_TIMEOUT_S=55` > `translator` `LLM_ADAPTER_TIMEOUT_S=48`), junto con la sincronización normativa en `docs/`.
+
+## Capabilities
+
+### New Capabilities
+- `translator`: Microservicio interno de traducción dinámica `{en, es}` en Go 1.24 con caché persistente SQLite WAL en volumen local, deduplicación intra-lote, `singleflight` concurrente cancelable por contexto HTTP, drenado ordenado al apagar, ejecución no-root y delegación en `llm-adapter` (`POST /v1/translate`).
+
+### Modified Capabilities
+- `llm-adapter`: Extensión con `POST /v1/translate` (`target_lang: "es"`, siempre en modelo local), semáforo global compartido, `LLM_TRANSLATION_MODEL`, filtrado de `preserve_terms` presentes en el texto y soporte `fake` (detallado en `docs/contratos/05-apis.md` §5 y `docs/sdd/llm-adapter/`).
+- `backend`: Lectura de cookie `lang`, `Vary: Cookie` en rutas dependientes de idioma, `Content-Language` con degradación coherente, `GET /api/genres` con `{value, label}` y cliente HTTP hacia `translator` sin exponer `translate` en `GET /api/status`.
+
+## Impact
+
+- **Código nuevo:** directorio `translator/` (`cmd/translator`, `internal/{cache,client,config,httpapi,logging,translation}`, `go.mod`, `go.sum`, `Dockerfile`, `.dockerignore` y tests unitarios).
+- **Servicios modificados:** `llm-adapter/` (paquete `translation`, semáforo compartido, config, filtrado de `preserve_terms` y proveedor `fake`/`openai_compatible`) y `backend/` (etiquetas estáticas de géneros, cliente HTTP hacia `translator`, `CanTranslate()` interno sin exponer `translate` en `/api/status`, cookie `lang`, `Vary: Cookie` y `Content-Language`).
+- **Infraestructura y orquestación:** `docker-compose.yml` (servicio `translator` en `app_net`, volumen `translator_cache`, `TRANSLATOR_URL`, `TRANSLATOR_TIMEOUT_S`, `LLM_ADAPTER_TIMEOUT_S`, `LLM_TRANSLATION_MODEL: *llm-model`), sin cambios en `mongo`, `rabbitmq`, `dataset/`, `sanitizer`, `auditor`, `catalog-api`, `recommender` ni `ollama/Dockerfile`.
+- **Documentación y contratos:** sincronizados `docs/contratos/02-maquina-de-estados.md`, `03-convenciones.md`, `05-apis.md`, `docs/REQUERIMIENTOS_FUNCIONALES.md` y `docs/DECISIONES_ARQUITECTURA.md`.
+- **Fuera de alcance:** idiomas distintos de `en` y `es`, traducción de listados `MovieSummary`, proveedores remotos para traducción y envío asimétrico de `preserve_terms` en reseñas.
