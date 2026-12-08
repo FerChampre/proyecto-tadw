@@ -109,7 +109,7 @@ Las pruebas contra Gemini se hicieron con pocas llamadas reales (cada una gasta 
 
 ### T20 — Documentación base, contratos y mediciones pendientes
 - **Qué:**
-  - Incorporar el cambio a `llm-adapter/spec.md` (spec §8) y a `llm-adapter/plan.md` (plan §9), y marcar esta carpeta como historial.
+  - Incorporar el cambio a `docs/sdd/llm-adapter/spec.md` (spec §8) y a `docs/sdd/llm-adapter/plan.md` (plan §9), y marcar esta carpeta como historial.
   - Proponerle al equipo el cambio de los contratos y de `DECISIONES_ARQUITECTURA.md` (spec §11). Este cambio contradice "solo modelo local" y "sin salida a internet".
   - Aclarar en `docker-compose.bench.yml` y en `BENCHMARK.md` que el benchmark se corre sin key.
   - Medir Q2 (coherencia de la nota) con Gemini.

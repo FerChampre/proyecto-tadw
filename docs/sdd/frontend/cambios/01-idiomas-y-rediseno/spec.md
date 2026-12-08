@@ -6,10 +6,10 @@
 
 | Fuente | Qué toma este cambio |
 |---|---|
-| [ENUNCIADO](../../../docs/ENUNCIADO_PROYECTO_FINAL_TADW_2026.md) §8 y rúbrica | Traducción multilingüe deseable; el criterio "Frontend, UX y funciones LLM" pide una interfaz pulida y funciones con LLM. |
-| [REQUERIMIENTOS_FUNCIONALES.md](../../../docs/REQUERIMIENTOS_FUNCIONALES.md) RF-LLM-01 | Traducir sinopsis y reseñas, conservando títulos y nombres propios. |
-| [DECISIONES_ARQUITECTURA.md](../../../docs/DECISIONES_ARQUITECTURA.md) | Las funciones LLM se agregan como endpoints del `llm-adapter` que llama el `backend`. |
-| [05-apis.md](../../../docs/contratos/05-apis.md) §1 y [03-convenciones.md](../../../docs/contratos/03-convenciones.md) §4 | API pública y validación de parámetros. |
+| [ENUNCIADO](../../../../ENUNCIADO_PROYECTO_FINAL_TADW_2026.md) §8 y rúbrica | Traducción multilingüe deseable; el criterio "Frontend, UX y funciones LLM" pide una interfaz pulida y funciones con LLM. |
+| [REQUERIMIENTOS_FUNCIONALES.md](../../../../REQUERIMIENTOS_FUNCIONALES.md) RF-LLM-01 | Traducir sinopsis y reseñas, conservando títulos y nombres propios. |
+| [DECISIONES_ARQUITECTURA.md](../../../../DECISIONES_ARQUITECTURA.md) | Las funciones LLM se agregan como endpoints del `llm-adapter` que llama el `backend`. |
+| [05-apis.md](../../../../contratos/05-apis.md) §1 y [03-convenciones.md](../../../../contratos/03-convenciones.md) §4 | API pública y validación de parámetros. |
 | Código del backend (`backend/internal/httpapi`) y el sistema levantado | Hoy el backend ignora un parámetro `lang` desconocido y responde `200` en inglés (comprobado en todas las rutas el 2026-12-06); tampoco lee cookies. `GET /api/genres` devuelve strings. El catálogo sin búsqueda viene en orden alfabético: la primera página empieza con "!Women Art Revolution" y "$". |
 
 ---
@@ -462,7 +462,7 @@ Mismos niveles que la base (§14). Esto es lo que se agrega:
 
 ## 9. Lo que este cambio necesita de otros servicios
 
-El frontend funciona sin esto (§4.4). **Quedó escrito en el contrato, [05-apis.md](../../../docs/contratos/05-apis.md) §1.1, el 2026-12-06**, marcado como pendiente en el `backend` y el `llm-adapter`. Esta sección es el resumen; si difieren, vale el contrato:
+El frontend funciona sin esto (§4.4). **Quedó escrito en el contrato, [05-apis.md](../../../../contratos/05-apis.md) §1.1, el 2026-12-06**, marcado como pendiente en el `backend` y el `llm-adapter`. Esta sección es el resumen; si difieren, vale el contrato:
 
 1. **Cookie `lang` opcional en todas las rutas de `/api`** (F25).
    - Sin la cookie, los datos van como están guardados, en inglés.

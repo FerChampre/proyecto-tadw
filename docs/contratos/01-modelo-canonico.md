@@ -221,7 +221,7 @@ A partir de ahí Mongo rechaza cualquier escritura que no cumpla el contrato, in
 
 Medido sobre `dataset/dataset/*.json.gz`: 19.842 películas y 61.488 reseñas. Las marcadas con ⚠ **no están en la lista del enunciado**.
 
-**Describe las anomalías, no los registros de auditoría que produce la curación.** Las filas cuentan con criterios distintos (por ejemplo, algunas incluyen valores que quedan en `null` sin cambiar), así que no sirven como conteo esperado para `/audit`. Los conteos esperados están en [sanitizer/spec.md](../../sanitizer/spec.md) §10.
+**Describe las anomalías, no los registros de auditoría que produce la curación.** Las filas cuentan con criterios distintos (por ejemplo, algunas incluyen valores que quedan en `null` sin cambiar), así que no sirven como conteo esperado para `/audit`. Los conteos esperados están en [docs/sdd/sanitizer/spec.md](../sdd/sanitizer/spec.md) §10.
 
 | Anomalía | Casos | Ejemplos y observaciones |
 |---|---:|---|

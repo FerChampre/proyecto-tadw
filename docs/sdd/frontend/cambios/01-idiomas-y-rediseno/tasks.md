@@ -125,7 +125,7 @@ T17, T18 y T19 tocan carpetas distintas (`pages/home`, `pages/movie`, `pages/use
 - **Cierra con:** todos los niveles en verde y la trazabilidad de L, B y V cubierta.
 
 ### T23 — Documentación
-- **Qué:** incorporar el cambio a `frontend/spec.md` según la tabla de la spec del cambio §6. Agregar las secciones de idioma y diseño, y las decisiones F20–F34. Actualizar `frontend/plan.md` con la estructura y las decisiones técnicas nuevas. Marcar esta spec como implementada.
+- **Qué:** incorporar el cambio a `docs/sdd/frontend/spec.md` según la tabla de la spec del cambio §6. Agregar las secciones de idioma y diseño, y las decisiones F20–F34. Actualizar `docs/sdd/frontend/plan.md` con la estructura y las decisiones técnicas nuevas. Marcar esta spec como implementada.
 - **Cierra con:** `spec.md` y `plan.md` de la base describen el sistema tal como quedó.
 
 ### T24 — Idioma en una cookie

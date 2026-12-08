@@ -1,6 +1,6 @@
 ## Context
 
-`auditor` es el microservicio interno encargado de registrar y exponer la trazabilidad de la curación de **DCIC-Flix26** (ver `proposal.md` y `specs/auditor/spec.md`). Convive en las redes internas `app_net` y `data_net` junto con RabbitMQ (topología predeclarada en `rabbitmq/definitions.json`), MongoDB (`peliculas-proyectos`, exclusivamente colección `audit_records`), `sanitizer` (productor de `curation.change_applied`, ~14.246 mensajes en *Cold Start*) y `backend` (consumidor HTTP de `GET /v1/summary` y `GET /v1/records`).
+`auditor` es el microservicio interno encargado de registrar y exponer la trazabilidad de la curación de **DCIC-Flix26** (ver `proposal.md` y `spec.md`). Convive en las redes internas `app_net` y `data_net` junto con RabbitMQ (topología predeclarada en `rabbitmq/definitions.json`), MongoDB (`peliculas-proyectos`, exclusivamente colección `audit_records`), `sanitizer` (productor de `curation.change_applied`, ~14.246 mensajes en *Cold Start*) y `backend` (consumidor HTTP de `GET /v1/summary` y `GET /v1/records`).
 
 Restricciones técnicas del entorno:
 - El cambio está acotado estrictamente a `auditor/`; no modifica `docker-compose.yml`, `rabbitmq/definitions.json` ni contratos en `docs/`.
@@ -87,5 +87,5 @@ Restricciones técnicas del entorno:
 
 - **[Límite de 16 MB del documento resultante de `$facet`]** → `page_size` está acotado a 100 y cada registro ocupa pocos KB (incluso el `before` de una película eliminada), así que el margen es amplio.
 - **[Validación por campo no detecta combinaciones semánticas inválidas del productor]** → Aceptado intencionalmente para no duplicar reglas de `sanitizer` ni rechazar a DLQ cambios legítimos ante futuras evoluciones de la curación.
-- **[Visualización de `7` vs `7.0` en consumidores JSON/JS]** → Aunque `UseNumber()` preserva `int64` y `float64` en MongoDB y en la serialización numérica de Go, clientes JavaScript pueden mostrar ambos como `7`; documentado en `sanitizer/spec.md` §5.7 como comportamiento esperado.
+- **[Visualización de `7` vs `7.0` en consumidores JSON/JS]** → Aunque `UseNumber()` preserva `int64` y `float64` en MongoDB y en la serialización numérica de Go, clientes JavaScript pueden mostrar ambos como `7`; documentado en `docs/sdd/sanitizer/spec.md` §5.7 como comportamiento esperado.
 - **[Entorno local sin Go instalado]** → Si el host no dispone del toolchain de Go, la compilación y ejecución de `go test -race -v ./...` se ejecutan mediante contenedor oficial `golang:1.24-alpine` montando el repositorio.

@@ -34,7 +34,6 @@ sanitizer/
 ├── .dockerignore
 ├── pyproject.toml
 ├── uv.lock
-├── spec.md · plan.md · tasks.md
 ├── src/sanitizer/
 │   ├── __main__.py          # python -m sanitizer → lifecycle.main()
 │   ├── lifecycle.py         # Ciclo de vida (spec §3): marca, estados, orden de fases, códigos de salida

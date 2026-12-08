@@ -31,8 +31,6 @@ llm-adapter/
 ├── Dockerfile
 ├── .dockerignore
 ├── go.mod                          # module dcic-flix26/llm-adapter; sin go.sum: no hay dependencias
-├── spec.md · plan.md · tasks.md
-├── BENCHMARK.md                    # resultados de §5, versionados
 ├── cmd/
 │   ├── llm-adapter/main.go         # arranque: config, logs, servidor, apagado ordenado, flag -healthcheck
 │   └── bench/main.go               # benchmark de §5; no entra en la imagen

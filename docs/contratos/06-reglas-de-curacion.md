@@ -2,7 +2,7 @@
 
 **Estado:** borrador compartido para revisión entre `catalog-api` y `sanitizer`.  
 - **§1 y §2 (normalización determinística de campos):** definidas para alinear la lectura tolerante de `catalog-api` y la limpieza de `sanitizer`, verificadas con [normalization-test-cases.json](normalization-test-cases.json).  
-- **§3 (reglas exclusivas de curación del `sanitizer`):** decididas el 2026-12-04. El orden de las fases, los registros de auditoría y los casos de prueba están en [sanitizer/spec.md](../../sanitizer/spec.md).
+- **§3 (reglas exclusivas de curación del `sanitizer`):** decididas el 2026-12-04. El orden de las fases, los registros de auditoría y los casos de prueba están en [docs/sdd/sanitizer/spec.md](../sdd/sanitizer/spec.md).
 
 ---
 
@@ -127,7 +127,7 @@ Orden de evaluación:
 
 ## 3. Reglas exclusivas del `sanitizer`
 
-Decididas el 2026-12-04. Esta sección fija las reglas; el orden en que se aplican, el registro de auditoría de cada una y los casos de prueba están en [sanitizer/spec.md](../../sanitizer/spec.md). Las categorías y acciones son las de [01-modelo-canonico.md](01-modelo-canonico.md) §3.4.1.
+Decididas el 2026-12-04. Esta sección fija las reglas; el orden en que se aplican, el registro de auditoría de cada una y los casos de prueba están en [docs/sdd/sanitizer/spec.md](../sdd/sanitizer/spec.md). Las categorías y acciones son las de [01-modelo-canonico.md](01-modelo-canonico.md) §3.4.1.
 
 1. **Usuarios inválidos (`anonymous_review`).** Se eliminan las reseñas cuyo `user_id` no está entre `usr_0001` y `usr_2000`: las anónimas (`usr_0000` y `""`, 459 en el dataset) y cualquier otro ID fuera de rango (0 en el dataset).
 2. **Películas sin título (`missing_title`).** Si el `title` normalizado (§2.1) es `null` y ninguna otra copia con el mismo `imdb.id` tiene título, la película se elimina, y sus reseñas se eliminan como huérfanas. Si alguna copia tiene título, lo resuelve la deduplicación (regla 3). 0 casos en el dataset.
