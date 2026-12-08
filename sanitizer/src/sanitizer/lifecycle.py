@@ -4,8 +4,8 @@
     si no: curation_started → F1…F8 → F9 → curation_finished → marca    (C2, cold start)
 
 Una dependencia caída se reintenta sin terminar el proceso (C5, C6). Cualquier otro
-error termina con código 1 (C7) y `restart: on-failure` vuelve a empezar: como las
-fases son idempotentes, retoma donde quedó (C3).
+error termina con código 1 (C7). Retomar una curación cortada está fuera de alcance
+(spec §9, A16): se arranca de cero con `docker compose down -v`.
 """
 
 import logging
@@ -71,7 +71,7 @@ def _impute(
     llm: LlmClient,
     batch_size: int,
 ) -> Counts:
-    """F5: elimina lo que no tiene texto y manda el resto al LLM, lote por lote (C3)."""
+    """F5: elimina lo que no tiene texto (A7) y manda el resto al LLM, lote por lote."""
     selection = f5_imputation.select(store.snapshot())
     counts = executor.apply(selection.without_text)
     pending = selection.to_infer
