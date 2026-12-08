@@ -31,14 +31,21 @@ def make_record(
     after: Any,
     source: str = "rule",
     justification: str | None = None,
+    llm_input: str | None = None,
 ) -> AuditRecord:
-    """Arma el registro validando P7: la justificación va si y solo si `source="llm"`."""
+    """Arma el registro validando P7.
+
+    La justificación y el texto que evaluó el LLM (`llm_input`) van si y solo si
+    `source="llm"`.
+    """
     if source not in ("rule", "llm"):
         raise ValueError(f"source inválido: {source!r}")
     if source == "llm" and not (isinstance(justification, str) and justification):
         raise ValueError("source='llm' exige una justificación no vacía")
-    if source == "rule" and justification is not None:
-        raise ValueError("source='rule' no admite justificación")
+    if source == "llm" and not (isinstance(llm_input, str) and llm_input):
+        raise ValueError("source='llm' exige el texto que evaluó el LLM (llm_input)")
+    if source == "rule" and (justification is not None or llm_input is not None):
+        raise ValueError("source='rule' no admite justificación ni llm_input")
     doc_hex = str(document_id)
     return AuditRecord(
         record_id=record_id(collection, doc_hex, field, category),
@@ -51,4 +58,5 @@ def make_record(
         after=to_json_value(after),
         source=source,
         justification=justification,
+        llm_input=llm_input,
     )

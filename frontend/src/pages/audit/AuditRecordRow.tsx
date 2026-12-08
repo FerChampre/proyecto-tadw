@@ -42,7 +42,7 @@ function removesMovie(record: AuditRecord): boolean {
  * Un registro del explorador (spec §11): fecha y hora local, categoría, acción, colección,
  * documento (enlaza a la ficha si es de `movies` y la película sigue existiendo), campo y
  * origen (el LLM con una etiqueta). Al expandirlo se ven "Antes" y "Después" lado a lado y,
- * si lo hay, la justificación del LLM.
+ * en las imputaciones, la reseña que leyó el LLM y su justificación.
  */
 export function AuditRecordRow({ record, expanded, striped = false, onToggle }: AuditRecordRowProps) {
   const detailId = useId();
@@ -129,6 +129,14 @@ function AuditRecordDetail({ record }: { record: AuditRecord }) {
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-linea bg-sala p-3 sm:p-4">
+      {record.llm_input && (
+        <figure className="rounded-lg border border-linea bg-butaca px-3 py-2.5">
+          <figcaption className="text-xs font-semibold text-humo">{t.llmInput}</figcaption>
+          <blockquote className="mt-1 max-h-48 overflow-auto text-sm leading-relaxed whitespace-pre-wrap break-words text-pantalla/90 [overflow-wrap:anywhere]">
+            {record.llm_input}
+          </blockquote>
+        </figure>
+      )}
       <div className="grid gap-3 md:grid-cols-2">
         <ValuePanel label={t.before} value={record.before} dot="bg-alerta" />
         <ValuePanel label={t.after} value={record.after} dot="bg-bien" />

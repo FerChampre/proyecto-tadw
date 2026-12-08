@@ -141,6 +141,7 @@ export const auditRecordShape = object({
   after: anyValue,
   source: oneOf(...AUDIT_SOURCES),
   justification: nullable(string),
+  llm_input: nullable(string),
   occurred_at: isoDateTime,
 });
 

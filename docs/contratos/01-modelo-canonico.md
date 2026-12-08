@@ -142,6 +142,7 @@ Dueño: `auditor`. Reemplaza al nombre `registros-auditoria`: con guiones, en mo
 | `after` | cualquiera | sí | Valor nuevo, o `null` si se eliminó. En el `merged` de una película eliminada, el ID hex de la película que se conserva. |
 | `source` | string | no | `rule` \| `llm`. Es `llm` solo si la nota la imputó el LLM; si el sanitizador elimina una reseña porque el LLM no pudo resolverla, es `rule`. |
 | `justification` | string | sí | **Obligatoria si `source = llm`.** |
+| `llm_input` | string | sí | Texto que evaluó el LLM: el `comment` de la reseña imputada. **Obligatorio si `source = llm`**; `null` si no. Permite juzgar la nota en `/audit`, sobre todo cuando la justificación es el texto fijo del modelo local. |
 | `occurred_at` | date | no | Momento del cambio en el sanitizador. |
 
 Granularidad: **un registro por cada campo cambiado o documento eliminado**. Un cambio de tipo sin cambio de valor también cuenta (por ejemplo, `imdb.rating` de `7` a `7.0`). Única excepción: cuando el LLM imputa una nota, el registro de `rating` cubre también el cambio de `rating_source`, para que el conteo de imputaciones no se duplique. Son unos pocos miles de registros, un volumen trivial. Las métricas macro de `/audit` son un `group by category, action` sobre esta colección, así que cuadran por construcción con el detalle (lo exige RF-AUD).
@@ -191,7 +192,7 @@ Vistas que usan las APIs (los endpoints se definen en el documento de API):
 | `PublicReview` | `id`, `movie_id`, `user_id`, `user_name`, `rating`, `rating_source`, `comment`, `date`. **Sin `user_email`.** |
 | `UserReview` (reseñas del usuario en backend) | Todos los campos de `PublicReview` más `movie` (`MovieSummary \| null`). **Sin `user_email`.** |
 | `User` (selector) | `user_id`, `user_name` |
-| `AuditRecord` (`/audit`) | `record_id`, `category`, `action`, `collection`, `document_id`, `field`, `before`, `after`, `source`, `justification`, `occurred_at` |
+| `AuditRecord` (`/audit`) | `record_id`, `category`, `action`, `collection`, `document_id`, `field`, `before`, `after`, `source`, `justification`, `llm_input`, `occurred_at` |
 
 ---
 

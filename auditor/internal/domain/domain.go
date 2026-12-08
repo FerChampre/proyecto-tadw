@@ -58,6 +58,7 @@ var validSources = map[string]struct{}{
 }
 
 // AuditRecord represents a persisted and exposed audit record in audit_records.
+// LLMInput is the text the LLM evaluated (the review comment); only when source is llm.
 type AuditRecord struct {
 	RecordID      string    `bson:"_id"`
 	Category      string    `bson:"category"`
@@ -69,6 +70,7 @@ type AuditRecord struct {
 	After         any       `bson:"after"`
 	Source        string    `bson:"source"`
 	Justification *string   `bson:"justification"`
+	LLMInput      *string   `bson:"llm_input"`
 	OccurredAt    time.Time `bson:"occurred_at"`
 }
 
@@ -83,6 +85,7 @@ type auditRecordJSON struct {
 	After         any     `json:"after"`
 	Source        string  `json:"source"`
 	Justification *string `json:"justification"`
+	LLMInput      *string `json:"llm_input"`
 	OccurredAt    string  `json:"occurred_at"`
 }
 
@@ -99,6 +102,7 @@ func (record AuditRecord) MarshalJSON() ([]byte, error) {
 		After:         NormalizeBSONValue(record.After),
 		Source:        record.Source,
 		Justification: record.Justification,
+		LLMInput:      record.LLMInput,
 		OccurredAt:    FormatUTCMillis(record.OccurredAt),
 	})
 }

@@ -98,6 +98,8 @@ def _imputation(review: Document, item: Mapping[str, Any]) -> Change:
             after=item["rating"],
             source="llm",
             justification=item["justification"],
+            # Lo mismo que se le mandó (request_items), para auditar la nota en /audit.
+            llm_input=review["comment"],
         ),
     )
 

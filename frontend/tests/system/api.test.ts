@@ -246,6 +246,7 @@ describe("Auditoría (spec §11)", () => {
     for (const record of page.items) {
       expect(record).toMatchObject({ source: "llm", action: "imputed" });
       expect(record.justification?.trim(), `${record.record_id}: un registro del LLM sin justificación`).toBeTruthy();
+      expect(record.llm_input?.trim(), `${record.record_id}: un registro del LLM sin la reseña que evaluó`).toBeTruthy();
     }
     if (status.state === "indexed") {
       const imputed = summary.by_category.filter((row) => row.action === "imputed").reduce((sum, row) => sum + row.count, 0);

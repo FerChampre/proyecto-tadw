@@ -56,21 +56,29 @@ def test_make_record_computes_id_and_serializes() -> None:
     assert rec.occurred_at is None
 
 
-def test_make_record_llm_with_justification() -> None:
-    rec = _make(source="llm", justification="El texto es positivo.")
-    assert rec.record_id == VECTORS[0][4]
+def test_make_record_llm_with_justification_and_input() -> None:
+    rec = _make(source="llm", justification="El texto es positivo.", llm_input="Great film.")
+    assert rec.record_id == VECTORS[0][4]  # llm_input no cambia la identidad
     assert rec.source == "llm"
+    assert rec.to_dict()["llm_input"] == "Great film."
 
 
 @pytest.mark.parametrize("justification", [None, "", 5])
 def test_llm_requires_justification(justification) -> None:
     with pytest.raises(ValueError):
-        _make(source="llm", justification=justification)
+        _make(source="llm", justification=justification, llm_input="Great film.")
 
 
-def test_rule_forbids_justification() -> None:
+@pytest.mark.parametrize("llm_input", [None, "", 5])
+def test_llm_requires_llm_input(llm_input) -> None:
+    with pytest.raises(ValueError, match="llm_input"):
+        _make(source="llm", justification="El texto es positivo.", llm_input=llm_input)
+
+
+@pytest.mark.parametrize("extra", [{"justification": "algo"}, {"llm_input": "Great film."}])
+def test_rule_forbids_justification_and_llm_input(extra) -> None:
     with pytest.raises(ValueError):
-        _make(source="rule", justification="algo")
+        _make(source="rule", **extra)
 
 
 def test_invalid_source() -> None:

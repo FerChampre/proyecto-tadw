@@ -84,6 +84,8 @@ class AuditRecord:
     after: Any
     source: str
     justification: str | None
+    # Texto que evaluó el LLM (el `comment` de la reseña); solo si `source = "llm"`.
+    llm_input: str | None = None
     occurred_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -99,6 +101,7 @@ class AuditRecord:
             "after": self.after,
             "source": self.source,
             "justification": self.justification,
+            "llm_input": self.llm_input,
             "occurred_at": (None if self.occurred_at is None else _iso_utc(self.occurred_at)),
         }
 

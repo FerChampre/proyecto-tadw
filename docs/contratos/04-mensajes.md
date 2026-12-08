@@ -115,7 +115,7 @@ Lo publican `sanitizer` y `recommender`; lo leen `backend`, `catalog-api` y `rec
 | Campo | Tipo | Descripción |
 |---|---|---|
 | *(comunes)* | | `emitted_by`: `sanitizer`. |
-| `record` | object | Registro de auditoría con los campos de [01-modelo-canonico.md](01-modelo-canonico.md) §3.4 (`record_id`, `category`, `action`, `collection`, `document_id`, `field`, `before`, `after`, `source`, `justification`, `occurred_at`). |
+| `record` | object | Registro de auditoría con los campos de [01-modelo-canonico.md](01-modelo-canonico.md) §3.4 (`record_id`, `category`, `action`, `collection`, `document_id`, `field`, `before`, `after`, `source`, `justification`, `llm_input`, `occurred_at`). |
 
 **`record_id` es determinista**: se calcula a partir de `collection`, `document_id`, `field` y `category` (por ejemplo, con un UUID v5). Si el mismo mensaje llega dos veces (la entrega es "al menos una vez", y el sanitizador reenvía el mensaje si se le cae la conexión antes de la confirmación), el auditor no lo duplica.
 

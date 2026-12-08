@@ -221,7 +221,7 @@ func TestGetRecordsFiltersPaginationAndValidation(t *testing.T) {
 	item := items[0].(map[string]any)
 	requiredKeys := []string{
 		"record_id", "category", "action", "collection", "document_id",
-		"field", "before", "after", "source", "justification", "occurred_at",
+		"field", "before", "after", "source", "justification", "llm_input", "occurred_at",
 	}
 	for _, key := range requiredKeys {
 		if _, exists := item[key]; !exists {
