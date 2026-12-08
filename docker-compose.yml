@@ -3,11 +3,6 @@
 # Basado en docs/contratos/: 02 §10 (requisitos del compose), 03 §4-§9 (HTTP,
 # configuración, redes y acceso a Mongo) y 04 §2 (topología de RabbitMQ).
 #
-# Cada servicio tiene en su carpeta un Dockerfile PROVISORIO que solo cumple el
-# contrato mínimo (puerto 8000 y GET /health). Cada equipo lo reemplaza por su
-# implementación; en este archivo solo debería hacer falta agregar variables de
-# entorno.
-#
 #   Levantar:            docker compose up --build
 #   Cold start de cero:  docker compose down -v && docker compose up --build
 #
@@ -180,11 +175,10 @@ services:
       # hasta unas 12; para más, subir también OLLAMA_CONTEXT_LENGTH (ollama/Dockerfile).
       LLM_ITEMS_PER_CALL: ${LLM_ITEMS_PER_CALL:-5}
       LLM_MAX_CONCURRENCY: *llm-slots
-      # Modelo remoto: /v1/rating-inference llama primero a Gemini y usa ollama de
-      # respaldo. Sin key (SANITIZER_GEMINI_API_KEY en .env) queda apagado y todo va a
-      # ollama. Plan gratuito: 500 pedidos por día y 15 por minuto; el adaptador manda
-      # un pedido a Gemini por pedido que recibe, y los límites evitan gastar pedidos
-      # en 429. /v1/translate y el calentamiento nunca lo usan.
+      # Modelo remoto: /v1/rating-inference y /v1/chat llaman primero a Gemini (gate
+      # compartido) y usan ollama de respaldo. Sin key (SANITIZER_GEMINI_API_KEY en .env)
+      # queda apagado y todo va a ollama. Plan gratuito: 500 pedidos/día y 15 RPM; los
+      # límites evitan gastar pedidos en 429. /v1/translate y el calentamiento siempre usan ollama.
       LLM_REMOTE_API_KEY: ${SANITIZER_GEMINI_API_KEY:-}
       LLM_REMOTE_MODEL: ${LLM_REMOTE_MODEL:-gemini-3.5-flash-lite}
       LLM_REMOTE_DAILY_LIMIT: "500"
@@ -195,7 +189,7 @@ services:
       ollama:
         condition: service_started
     # egress_net: salida a internet opcional solo para llm-adapter -> Gemini cuando se
-    # configura SANITIZER_GEMINI_API_KEY (ollama, traducción y chat nunca salen a internet).
+    # configura SANITIZER_GEMINI_API_KEY (/v1/translate y ollama nunca salen a internet).
     # Para aislar completamente el stack sin salida externa: LLM_EGRESS_INTERNAL=true.
     networks: [app_net, llm_net, egress_net]
 
