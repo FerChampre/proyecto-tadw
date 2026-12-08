@@ -134,12 +134,12 @@ Respuesta `200`: un resultado por cada `id`, en cualquier orden.
 ```json
 { "items": [
   { "id": "6af3753e68313c9a2da138a5", "rating": 5,
-    "justification": "Elogia el guion y las actuaciones sin reparos.", "error": null },
+    "justification": "Praises the script and the performances without reservations.", "error": null },
   { "id": "…", "rating": null, "justification": null, "error": "invalid_output" }
 ] }
 ```
 
-- **El adaptador valida la salida del modelo:** `rating` entero de 1 a 5 y `justification` no vacía. Le pide al modelo la justificación en español, pero no valida el idioma; si pasa de 300 caracteres, la recorta. Si el modelo devuelve algo inválido para una reseña, esa reseña vuelve con `error: "invalid_output"`. El adaptador no decide nada sobre los datos: es el sanitizador el que, al leer ese resultado, elimina la reseña ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3).
+- **El adaptador valida la salida del modelo:** `rating` entero de 1 a 5 y `justification` no vacía. Al modelo remoto (Gemini) le pide la justificación en inglés, como todos los textos de los datos, pero no valida el idioma; si pasa de 300 caracteres, la recorta. Al modelo local no le pide justificación: las reseñas que resuelve vuelven con el texto fijo "Rating inferred by local model based on review tone; without justification.". Si el modelo devuelve algo inválido para una reseña, esa reseña vuelve con `error: "invalid_output"`. El adaptador no decide nada sobre los datos: es el sanitizador el que, al leer ese resultado, elimina la reseña ([06-reglas-de-curacion.md](06-reglas-de-curacion.md) §3).
 - Si el proveedor no responde dentro de `LLM_TIMEOUT_S`, el pedido completo responde `503 dependency_unavailable`.
 
 **Configuración:**

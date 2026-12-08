@@ -82,8 +82,29 @@ func TestI1_RespuestaBienFormadaEnCualquierOrden(t *testing.T) {
 			t.Fatalf("posición %d: rating %s, want %s", i, out.Rating, want[i])
 		}
 	}
-	if string(outputs[0].Justification) != `"a"` {
+	// Al modelo local no se le pide justificación: la que devuelva se reemplaza por la fija.
+	want0, _ := json.Marshal(LocalJustification)
+	if string(outputs[0].Justification) != string(want0) {
 		t.Fatalf("justificación %s", outputs[0].Justification)
+	}
+}
+
+func TestLocalSoloNota_JustificacionFija(t *testing.T) {
+	fake := &fakeOllama{reply: func(chatRequest) (int, string) {
+		return 200, chatBody(`{"1": {"rating": 4}, "3": {"rating": 2}}`)
+	}}
+	outputs, err := newProvider(fake.start(t)).Infer(context.Background(), items(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(LocalJustification)
+	if string(outputs[0].Rating) != "4" || string(outputs[0].Justification) != string(want) ||
+		string(outputs[2].Rating) != "2" || string(outputs[2].Justification) != string(want) {
+		t.Fatalf("got %+v", outputs)
+	}
+	// La reseña que el modelo no devolvió sigue sin salida: vuelve invalid_output (I4).
+	if outputs[1].Rating != nil || outputs[1].Justification != nil {
+		t.Fatalf("ítem omitido con salida: %+v", outputs[1])
 	}
 }
 
@@ -109,16 +130,22 @@ func TestPedidoAlModelo(t *testing.T) {
 	if strings.Contains(user, "6af3753e") || strings.Contains(req.Messages[0].Content, "6af3753e") {
 		t.Fatal("el modelo no debe ver los ids")
 	}
+	// Al modelo local solo se le pide la nota: ni el prompt ni el esquema mencionan la
+	// justificación.
+	if req.Messages[0].Content != localSystemPrompt || strings.Contains(strings.ToLower(req.Messages[0].Content), "justification") {
+		t.Fatalf("system prompt %q", req.Messages[0].Content)
+	}
 	schema := string(req.ResponseFormat.JSONSchema.Schema)
-	for _, want := range []string{`"required":["1","2"]`, `"enum":[1,2,3,4,5]`, `"maxLength":120`} {
+	for _, want := range []string{`"required":["1","2"]`, `"enum":[1,2,3,4,5]`, `"required":["rating"]`} {
 		if !strings.Contains(schema, want) {
 			t.Fatalf("esquema sin %s: %s", want, schema)
 		}
 	}
-	// El modelo genera en el orden del esquema: la reseña 1 antes que la 2, y la nota
-	// antes que la justificación.
-	if strings.Index(schema, `"1":`) > strings.Index(schema, `"2":`) ||
-		strings.Index(schema, `"rating"`) > strings.Index(schema, `"justification"`) {
+	if strings.Contains(schema, "justification") {
+		t.Fatalf("el esquema del modelo local pide justificación: %s", schema)
+	}
+	// El modelo genera en el orden del esquema: la reseña 1 antes que la 2.
+	if strings.Index(schema, `"1":`) > strings.Index(schema, `"2":`) {
 		t.Fatalf("orden del esquema: %s", schema)
 	}
 	var parsed map[string]any
