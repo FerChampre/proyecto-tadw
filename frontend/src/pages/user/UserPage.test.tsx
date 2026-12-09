@@ -208,6 +208,16 @@ describe("Reseñas del usuario (spec §6.1, F6)", () => {
     expect(await screen.findByText(/Se muestra en inglés/)).toBeInTheDocument();
   });
 
+  it("B11: con Content-Language 'es, en', el aviso parcial va arriba de la lista", async () => {
+    mockBackend.setContentLanguage("es, en");
+    renderWithProviders(`/users/${IDS.userWithReviews}`);
+    const list = await findReviewList();
+    const partial = await screen.findByText("Algunos textos se muestran en inglés: no se pudieron traducir.");
+    expect(partial.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("Traducido con IA")).toBeInTheDocument();
+    expect(screen.queryByText(/la traducción no está disponible/)).not.toBeInTheDocument();
+  });
+
   it("L6: paginación y enlaces sin lang", async () => {
     const { user, router } = renderWithProviders(`/users/${IDS.userWithReviews}`);
     const list = await findReviewList();

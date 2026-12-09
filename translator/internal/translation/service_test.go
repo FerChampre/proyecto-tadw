@@ -174,7 +174,7 @@ func TestConcurrentSingleflightAndNeverCachesErrors(t *testing.T) {
 	}
 }
 
-func TestPartialBatchFailurePersistsPriorBatchesAndReturns503Error(t *testing.T) {
+func TestFailedBatchReturnsResolvedItemsAndMarksRestUnavailable(t *testing.T) {
 	store := newTempStore(t)
 	batchNum := 0
 	fc := &fakeClient{fn: func(_ context.Context, lang string, items []client.TranslateItem) ([]client.TranslateResult, error) {
@@ -191,13 +191,23 @@ func TestPartialBatchFailurePersistsPriorBatchesAndReturns503Error(t *testing.T)
 	}}
 	// batchSize = 2 -> 3 ítems producen 2 lotes (2 + 1)
 	svc := New(store, fc, 2, time.Second, discardLogger())
-	_, _, err := svc.Translate(context.Background(), "es", []InputItem{
+	partial, partialStats, err := svc.Translate(context.Background(), "es", []InputItem{
 		{ID: "1", Text: "one"},
 		{ID: "2", Text: "two"},
 		{ID: "3", Text: "three"},
 	})
-	if !errors.Is(err, client.ErrUnavailable) {
-		t.Fatalf("got %v, want ErrUnavailable", err)
+	if err != nil {
+		t.Fatalf("expected partial result without error, got %v", err)
+	}
+	if partial[0].Text == nil || *partial[0].Text != "[es] one" || partial[0].Error != nil ||
+		partial[1].Text == nil || *partial[1].Text != "[es] two" || partial[1].Error != nil {
+		t.Fatalf("expected first chunk translated, got %+v %+v", partial[0], partial[1])
+	}
+	if partial[2].Text != nil || partial[2].Error == nil || *partial[2].Error != ErrorUnavailable || partial[2].Cached {
+		t.Fatalf("expected third item unavailable, got %+v", partial[2])
+	}
+	if partialStats.Failed != 1 || partialStats.Invalid != 0 {
+		t.Fatalf("expected Failed=1 Invalid=0, got %+v", partialStats)
 	}
 
 	// Los 2 primeros ítems ya quedaron guardados en SQLite; en el reintento solo se pide el 3ero
@@ -305,10 +315,22 @@ func TestServiceShutdownCancelsPendingChunksAndDrainsWithWait(t *testing.T) {
 	}}
 
 	svc := New(store, fc, 1, 2*time.Second, discardLogger()).WithLifecycleContext(serviceCtx)
-	_, _, err := svc.Translate(context.Background(), "es", []InputItem{
+	res, _, err := svc.Translate(context.Background(), "es", []InputItem{
 		{ID: "1", Text: "one"},
 		{ID: "2", Text: "two"},
 	})
+	if err != nil {
+		t.Fatalf("expected partial result after shutdown, got err=%v", err)
+	}
+	if res[0].Text == nil || *res[0].Text != "[es] one" {
+		t.Fatalf("expected first chunk translated before shutdown, got %+v", res[0])
+	}
+	if res[1].Text != nil || res[1].Error == nil || *res[1].Error != ErrorUnavailable {
+		t.Fatalf("expected pending chunk unavailable after shutdown, got %+v", res[1])
+	}
+
+	// Sin nada resuelto, el apagado sigue siendo un error del pedido (ErrUnavailable + context.Canceled).
+	_, _, err = svc.Translate(context.Background(), "es", []InputItem{{ID: "3", Text: "three"}})
 	if !errors.Is(err, client.ErrUnavailable) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("got err=%v, want wrapped ErrUnavailable + context.Canceled", err)
 	}
@@ -316,4 +338,165 @@ func TestServiceShutdownCancelsPendingChunksAndDrainsWithWait(t *testing.T) {
 	if fc.calls.Load() != 1 {
 		t.Fatalf("expected pending chunk to be aborted after service shutdown, got calls=%d", fc.calls.Load())
 	}
+}
+
+func TestCachedItemSurvivesAdapterOutage(t *testing.T) {
+	store := newTempStore(t)
+	var down atomic.Bool
+	fc := &fakeClient{fn: func(_ context.Context, lang string, items []client.TranslateItem) ([]client.TranslateResult, error) {
+		if down.Load() {
+			return nil, fmt.Errorf("%w: adapter down", client.ErrUnavailable)
+		}
+		out := make([]client.TranslateResult, len(items))
+		for i, it := range items {
+			txt := "[" + lang + "] " + it.Text
+			out[i] = client.TranslateResult{ID: it.ID, Text: &txt}
+		}
+		return out, nil
+	}}
+	svc := New(store, fc, 20, time.Second, discardLogger())
+
+	if _, _, err := svc.Translate(context.Background(), "es", []InputItem{{ID: "a", Text: "cached text"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	down.Store(true)
+	res, stats, err := svc.Translate(context.Background(), "es", []InputItem{
+		{ID: "a", Text: "cached text"},
+		{ID: "b", Text: "new text"},
+	})
+	if err != nil {
+		t.Fatalf("expected 200-style partial result, got err=%v", err)
+	}
+	if !res[0].Cached || res[0].Text == nil || *res[0].Text != "[es] cached text" || res[0].Error != nil {
+		t.Fatalf("expected cached item intact, got %+v", res[0])
+	}
+	if res[1].Text != nil || res[1].Cached || res[1].Error == nil || *res[1].Error != ErrorUnavailable {
+		t.Fatalf("expected new item unavailable, got %+v", res[1])
+	}
+	if stats.CacheHits != 1 || stats.CacheMisses != 1 || stats.Failed != 1 {
+		t.Fatalf("unexpected stats %+v", stats)
+	}
+
+	// Nada en caché y adaptador caído: el pedido entero falla como antes (503 en el router).
+	_, _, err = svc.Translate(context.Background(), "es", []InputItem{{ID: "c", Text: "another new text"}})
+	if !errors.Is(err, client.ErrUnavailable) {
+		t.Fatalf("got %v, want ErrUnavailable when nothing resolved", err)
+	}
+}
+
+func TestConfigRejectionWithCachedItemMarksInternalError(t *testing.T) {
+	store := newTempStore(t)
+	var reject atomic.Bool
+	fc := &fakeClient{fn: func(_ context.Context, lang string, items []client.TranslateItem) ([]client.TranslateResult, error) {
+		if reject.Load() {
+			return nil, fmt.Errorf("%w: bad model", client.ErrConfig)
+		}
+		out := make([]client.TranslateResult, len(items))
+		for i, it := range items {
+			txt := "[" + lang + "] " + it.Text
+			out[i] = client.TranslateResult{ID: it.ID, Text: &txt}
+		}
+		return out, nil
+	}}
+	svc := New(store, fc, 20, time.Second, discardLogger())
+	if _, _, err := svc.Translate(context.Background(), "es", []InputItem{{ID: "a", Text: "cached"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	reject.Store(true)
+	res, stats, err := svc.Translate(context.Background(), "es", []InputItem{
+		{ID: "a", Text: "cached"},
+		{ID: "b", Text: "rejected"},
+	})
+	if err != nil {
+		t.Fatalf("expected partial result, got %v", err)
+	}
+	if res[1].Error == nil || *res[1].Error != ErrorInternal || res[1].Text != nil {
+		t.Fatalf("expected internal_error item, got %+v", res[1])
+	}
+	if stats.Failed != 1 {
+		t.Fatalf("expected Failed=1, got %+v", stats)
+	}
+
+	_, _, err = svc.Translate(context.Background(), "es", []InputItem{{ID: "c", Text: "rejected too"}})
+	if !errors.Is(err, client.ErrConfig) {
+		t.Fatalf("got %v, want ErrConfig when nothing resolved", err)
+	}
+}
+
+func TestAllInvalidOutputStillReturnsItems(t *testing.T) {
+	fc := &fakeClient{fn: func(_ context.Context, _ string, items []client.TranslateItem) ([]client.TranslateResult, error) {
+		out := make([]client.TranslateResult, len(items))
+		for i, it := range items {
+			code := "invalid_output"
+			out[i] = client.TranslateResult{ID: it.ID, Error: &code}
+		}
+		return out, nil
+	}}
+	svc := New(newTempStore(t), fc, 20, time.Second, discardLogger())
+	res, stats, err := svc.Translate(context.Background(), "es", []InputItem{{ID: "a", Text: "x"}, {ID: "b", Text: "y"}})
+	if err != nil {
+		t.Fatalf("invalid_output must not turn into a request error, got %v", err)
+	}
+	if stats.Invalid != 2 || stats.Failed != 0 || res[0].Error == nil || *res[0].Error != ErrorInvalidOutput {
+		t.Fatalf("unexpected result %+v stats %+v", res, stats)
+	}
+}
+
+func TestSingleflightWaiterGetsPerItemErrorWhenBatchFails(t *testing.T) {
+	store := newTempStore(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	fc := &fakeClient{fn: func(_ context.Context, _ string, items []client.TranslateItem) ([]client.TranslateResult, error) {
+		once.Do(func() { close(started) })
+		<-release
+		return nil, fmt.Errorf("%w: timeout", client.ErrUnavailable)
+	}}
+	svc := New(store, fc, 20, time.Second, discardLogger())
+
+	// Primer pedido: dispara el lote del texto compartido.
+	firstDone := make(chan error, 1)
+	go func() {
+		_, _, err := svc.Translate(context.Background(), "es", []InputItem{{ID: "1", Text: "shared"}})
+		firstDone <- err
+	}()
+	<-started
+
+	// Segundo pedido: tiene un texto en caché y espera el compartido por singleflight.
+	if err := store.PutMany(context.Background(), "es", map[string]string{
+		cache.ComputeKey("es", "cached", cache.NormalizePreserveTerms(nil)): "en caché",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	secondDone := make(chan struct {
+		res []OutputItem
+		err error
+	}, 1)
+	go func() {
+		res, _, err := svc.Translate(context.Background(), "es", []InputItem{{ID: "a", Text: "cached"}, {ID: "b", Text: "shared"}})
+		secondDone <- struct {
+			res []OutputItem
+			err error
+		}{res, err}
+	}()
+	// Sin un punto de sincronización observable, se da margen para que el segundo pedido quede esperando.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+
+	if err := <-firstDone; !errors.Is(err, client.ErrUnavailable) {
+		t.Fatalf("first request (nothing resolved) want ErrUnavailable, got %v", err)
+	}
+	second := <-secondDone
+	if second.err != nil {
+		t.Fatalf("second request want partial result, got %v", second.err)
+	}
+	if second.res[0].Text == nil || *second.res[0].Text != "en caché" || second.res[1].Error == nil || *second.res[1].Error != ErrorUnavailable {
+		t.Fatalf("unexpected second result %+v", second.res)
+	}
+	if fc.calls.Load() != 1 {
+		t.Fatalf("expected a single shared call to llm-adapter, got %d", fc.calls.Load())
+	}
+	svc.Wait()
 }

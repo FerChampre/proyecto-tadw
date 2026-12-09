@@ -2,6 +2,7 @@ package translation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -12,7 +13,16 @@ import (
 	"dcic-flix26/translator/internal/client"
 )
 
-const ErrorInvalidOutput = "invalid_output"
+// Códigos de error por ítem de POST /v1/translate.
+const (
+	// ErrorInvalidOutput: llm-adapter respondió el lote, pero el texto de ese ítem vino ilegible o vacío.
+	ErrorInvalidOutput = "invalid_output"
+	// ErrorUnavailable: el lote del ítem no se resolvió por indisponibilidad de llm-adapter
+	// (timeout, 503/5xx, conexión o apagado del servicio).
+	ErrorUnavailable = "unavailable"
+	// ErrorInternal: el lote del ítem falló por rechazo de configuración de llm-adapter o por un fallo inesperado.
+	ErrorInternal = "internal_error"
+)
 
 var supportedLanguages = map[string]struct{}{
 	"en": {},
@@ -45,7 +55,10 @@ type Stats struct {
 	CacheHits   int
 	CacheMisses int
 	Deduped     int
-	Invalid     int
+	// Invalid cuenta los ítems con invalid_output.
+	Invalid int
+	// Failed cuenta los ítems cuyo lote hacia llm-adapter falló (unavailable / internal_error).
+	Failed int
 }
 
 type inflightEntry struct {
@@ -59,6 +72,8 @@ type resolvedKey struct {
 	text   *string
 	cached bool
 	errMsg *string
+	// failed indica que errMsg viene de un lote fallido y no de un invalid_output.
+	failed bool
 }
 
 type fetchItem struct {
@@ -118,6 +133,10 @@ func (s *Service) Wait() {
 }
 
 // Translate traduce los ítems al idioma destino devolviendo resultados en el orden original.
+//
+// Si falla un lote hacia llm-adapter, sus ítems vuelven con error por ítem (unavailable o internal_error)
+// y el resto del pedido se responde igual. Solo devuelve error si ningún ítem quedó con texto y algún lote
+// falló (el router lo traduce a 503/500), o si el cliente cancela el pedido.
 func (s *Service) Translate(ctx context.Context, targetLang string, items []InputItem) ([]OutputItem, Stats, error) {
 	if targetLang == "en" {
 		out := make([]OutputItem, len(items))
@@ -164,6 +183,7 @@ func (s *Service) Translate(ctx context.Context, targetLang string, items []Inpu
 
 	resolved := make(map[string]resolvedKey, len(uniqueKeys))
 	misses := make([]string, 0, len(uniqueKeys))
+	var batchErr error
 	for _, key := range uniqueKeys {
 		if val, ok := hits[key]; ok {
 			v := val
@@ -213,7 +233,12 @@ func (s *Service) Translate(ctx context.Context, targetLang string, items []Inpu
 				return nil, stats, ctx.Err()
 			}
 			if w.entry.err != nil {
-				return nil, stats, w.entry.err
+				if batchErr == nil {
+					batchErr = w.entry.err
+				}
+				code := batchErrorCode(w.entry.err)
+				resolved[w.key] = resolvedKey{errMsg: &code, failed: true}
+				continue
 			}
 			resolved[w.key] = resolvedKey{
 				text:   w.entry.text,
@@ -224,18 +249,24 @@ func (s *Service) Translate(ctx context.Context, targetLang string, items []Inpu
 	}
 
 	out := make([]OutputItem, len(items))
+	withText := 0
 	for i, item := range items {
 		r := resolved[itemKeys[i]]
 		var textPtr *string
 		if r.text != nil {
 			v := *r.text
 			textPtr = &v
+			withText++
 		}
 		var errPtr *string
 		if r.errMsg != nil {
 			e := *r.errMsg
 			errPtr = &e
-			stats.Invalid++
+			if r.failed {
+				stats.Failed++
+			} else {
+				stats.Invalid++
+			}
 		}
 		out[i] = OutputItem{
 			ID:     item.ID,
@@ -244,7 +275,19 @@ func (s *Service) Translate(ctx context.Context, targetLang string, items []Inpu
 			Error:  errPtr,
 		}
 	}
+	// Sin ningún texto resuelto no hay nada que mostrar: el lote fallido sigue siendo el error del pedido.
+	if batchErr != nil && withText == 0 {
+		return nil, stats, batchErr
+	}
 	return out, stats, nil
+}
+
+// batchErrorCode es el error por ítem de un lote fallido hacia llm-adapter.
+func batchErrorCode(err error) string {
+	if errors.Is(err, client.ErrUnavailable) {
+		return ErrorUnavailable
+	}
+	return ErrorInternal
 }
 
 func (s *Service) fetchAndPersistBatches(targetLang string, toFetch []fetchItem) {
@@ -278,6 +321,10 @@ func (s *Service) fetchAndPersistBatches(targetLang string, toFetch []fetchItem)
 		resList, err := s.client.Translate(batchCtx, targetLang, reqItems)
 		cancel()
 		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("falló un lote hacia llm-adapter; sus ítems y los pendientes vuelven con error",
+					"target_lang", targetLang, "items", len(toFetch)-lo, "err", err.Error())
+			}
 			s.failInflight(toFetch[lo:], err)
 			resolvedCount = len(toFetch)
 			return

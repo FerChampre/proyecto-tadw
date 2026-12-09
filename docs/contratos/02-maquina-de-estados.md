@@ -142,7 +142,7 @@ Estas dos reglas son las que permiten que nadie tenga que retroceder ni revisar 
 | Funcionalidad | `initializing` / `curation_started` | `curation_finished` | `indexed` |
 |---|---|---|---|
 | Catálogo, fichas, reseñas previas, estado y `/audit` | ✅ (lectura tolerante) | ✅ | ✅ |
-| Traducción dinámica (cookie `lang=es`) | ⚠ `200` `Content-Language: en` | ✅ `200` `Content-Language: es` | ✅ `200` `Content-Language: es` |
+| Traducción dinámica (cookie `lang=es`) | ⚠ `200` `Content-Language: en` | ✅ `200` `Content-Language: es` (`es, en` si algún texto no se pudo traducir) | ✅ `200` `Content-Language: es` (`es, en` si algún texto no se pudo traducir) |
 | Emitir voto y reseña | ❌ 503 | ✅ 202 | ✅ 202 |
 | Recomendaciones (`features.recommendations`) | ❌ 503 | ❌ 503 | ✅ |
 | Asistente cinéfilo (`POST /api/chat`, `features.chat`) | ❌ 503 | ❌ 503 | ✅ |

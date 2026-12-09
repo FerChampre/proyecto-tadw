@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,5 +199,66 @@ func TestTranslateHappyPathCacheAndErrors(t *testing.T) {
 	defer r500.Body.Close()
 	if r500.StatusCode != 500 {
 		t.Fatalf("expected 500, got %d", r500.StatusCode)
+	}
+}
+
+func TestTranslatePartialWhenAdapterFailsAfterCacheHit(t *testing.T) {
+	var down atomic.Bool
+	srv, logBuf := newTestServer(t, &mockLLMClient{fn: func(_ context.Context, lang string, items []client.TranslateItem) ([]client.TranslateResult, error) {
+		if down.Load() {
+			return nil, fmt.Errorf("%w: down", client.ErrUnavailable)
+		}
+		out := make([]client.TranslateResult, len(items))
+		for i, it := range items {
+			txt := "[" + lang + "] " + it.Text
+			out[i] = client.TranslateResult{ID: it.ID, Text: &txt}
+		}
+		return out, nil
+	}}, 10)
+
+	post := func(body string) (*http.Response, map[string]any) {
+		t.Helper()
+		resp, err := http.Post(srv.URL+"/v1/translate", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var payload map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		return resp, payload
+	}
+
+	if resp, _ := post(`{"target_lang":"es","items":[{"id":"1","text":"hello"}]}`); resp.StatusCode != 200 {
+		t.Fatalf("priming request expected 200, got %d", resp.StatusCode)
+	}
+
+	down.Store(true)
+	resp, payload := post(`{"target_lang":"es","items":[{"id":"1","text":"hello"},{"id":"2","text":"world"}]}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 partial, got %d %v", resp.StatusCode, payload)
+	}
+	items, _ := payload["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %v", payload)
+	}
+	first, _ := items[0].(map[string]any)
+	second, _ := items[1].(map[string]any)
+	if first["text"] != "[es] hello" || first["cached"] != true || first["error"] != nil {
+		t.Fatalf("unexpected cached item %v", first)
+	}
+	if second["text"] != nil || second["cached"] != false || second["error"] != "unavailable" {
+		t.Fatalf("unexpected failed item %v", second)
+	}
+	if !strings.Contains(logBuf.String(), "traducción parcial") || !strings.Contains(logBuf.String(), `"failed":1`) {
+		t.Fatalf("expected partial warn log with failed=1, got %s", logBuf.String())
+	}
+	if strings.Contains(logBuf.String(), "world") || strings.Contains(logBuf.String(), "hello") {
+		t.Fatalf("logs must not contain translated texts: %s", logBuf.String())
+	}
+
+	// Nada resuelto: sigue siendo 503 + Retry-After.
+	resp, _ = post(`{"target_lang":"es","items":[{"id":"1","text":"brand new"}]}`)
+	if resp.StatusCode != 503 || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("expected 503 + Retry-After when nothing resolved, got %d", resp.StatusCode)
 	}
 }

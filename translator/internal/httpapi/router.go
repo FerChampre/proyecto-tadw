@@ -65,13 +65,18 @@ func (h *handler) translate(w http.ResponseWriter, r *http.Request) {
 		"cache_misses", stats.CacheMisses,
 		"deduped", stats.Deduped,
 		"invalid", stats.Invalid,
+		"failed", stats.Failed,
 		"duration_ms", time.Since(start).Milliseconds(),
 	}
 
 	switch {
 	case err == nil:
 		if h.logger != nil {
-			h.logger.Info("traducción completada", attrs...)
+			if stats.Failed > 0 {
+				h.logger.Warn("traducción parcial: algunos ítems quedaron sin traducir", attrs...)
+			} else {
+				h.logger.Info("traducción completada", attrs...)
+			}
 		}
 		writeJSON(w, http.StatusOK, translateResponse{TargetLang: targetLang, Items: results})
 	case errors.Is(err, client.ErrUnavailable) || r.Context().Err() != nil:

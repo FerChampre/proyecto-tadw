@@ -10,6 +10,7 @@ import { renderWithProviders } from "../../test/render";
 /** Textos del aviso del idioma del contenido (cambio 01 §4.3). */
 const TRANSLATED = "Traducido con IA";
 const UNTRANSLATED = "Se muestra en inglés: la traducción no está disponible en este momento.";
+const PARTIAL = "Algunos textos se muestran en inglés: no se pudieron traducir.";
 
 /** El valor (`<dd>`) de un dato de la ficha, buscado por su etiqueta (`<dt>`). */
 function fact(label: string): HTMLElement {
@@ -459,6 +460,29 @@ describe("idioma de la ficha (cambio 01 §3.2, §4)", () => {
     expect(within(reviewsSection()).getByText(UNTRANSLATED)).toBeInTheDocument();
   });
 
+  it("B11: con Content-Language 'es, en', cada sección dice que está traducida con IA y que algunos textos quedaron en inglés", async () => {
+    mockBackend.setContentLanguage("es, en");
+    await openMovie(IDS.matrix);
+    await findReviewList();
+    for (const section of [screen.getByRole("region", { name: "Sinopsis" }), reviewsSection()]) {
+      expect(within(section).getByText(TRANSLATED)).toBeInTheDocument();
+      expect(within(section).getByText(PARTIAL)).toBeInTheDocument();
+      expect(within(section).queryByText(UNTRANSLATED)).not.toBeInTheDocument();
+    }
+    // No es un error: nada bloquea la ficha.
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("B11: cada respuesta lleva su aviso (sinopsis entera y reseñas en parte) y una región como es-AR cuenta como español", async () => {
+    mockBackend.setContentLanguage({ movie: "es-AR", reviews: "en, es" });
+    await openMovie(IDS.matrix);
+    await findReviewList();
+    const synopsis = screen.getByRole("region", { name: "Sinopsis" });
+    expect(within(synopsis).getByText(TRANSLATED)).toBeInTheDocument();
+    expect(within(synopsis).queryByText(PARTIAL)).not.toBeInTheDocument();
+    expect(within(reviewsSection()).getByText(PARTIAL)).toBeInTheDocument();
+  });
+
   it("en inglés no hay aviso de idioma, aunque el backend responda Content-Language", async () => {
     mockBackend.setContentLanguage("es");
     renderWithProviders(`/movies/${IDS.matrix}`, { lang: "en" });
@@ -466,6 +490,7 @@ describe("idioma de la ficha (cambio 01 §3.2, §4)", () => {
     await within(await screen.findByRole("region", { name: "Community reviews" })).findByRole("list", { name: "Reviews" });
     expect(screen.queryByText(TRANSLATED)).not.toBeInTheDocument();
     expect(screen.queryByText(UNTRANSLATED)).not.toBeInTheDocument();
+    expect(screen.queryByText(PARTIAL)).not.toBeInTheDocument();
   });
 
   it("mientras se ve el contenido del idioma anterior no se anuncia el idioma de lo que está por cambiar", async () => {

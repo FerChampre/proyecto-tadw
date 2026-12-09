@@ -1,6 +1,6 @@
 # `frontend` — Especificación
 
-**Estado:** implementada, con el [cambio 01](cambios/01-idiomas-y-rediseno/) (interfaz en dos idiomas y rediseño visual) incorporado el 2026-12-06. Esa carpeta queda como historial. El idioma de la interfaz está en la §18, el de los datos en la §19 y el diseño visual en la §20. Las decisiones están en la §16; lo que se resolvió al implementar, en la §16.1.
+**Estado:** implementada, con el [cambio 01](cambios/01-idiomas-y-rediseno/) (interfaz en dos idiomas y rediseño visual) incorporado el 2026-12-06 y el [cambio 02](cambios/02-traduccion-parcial/) (aviso de traducción parcial) el 2026-12-08. Esas carpetas quedan como historial. El idioma de la interfaz está en la §18, el de los datos en la §19 y el diseño visual en la §20. Las decisiones están en la §16; lo que se resolvió al implementar, en la §16.1.
 
 Esta spec dice **qué** hace el servicio y cómo se verifica, no cómo se programa (eso va en `plan.md`). No repite los contratos: los referencia. El stack ya está elegido (F1): SPA con **Vite + React + React Router**, servida por **nginx**.
 
@@ -448,7 +448,7 @@ Cada test lleva en el nombre el ID del caso de la spec que cubre (`N3`, `E2`, `R
 | F24 | Formatos | `Intl` con `en-US` y `es-AR`. | Propuesta | §18.4 |
 | F25 | Idioma de los datos | La cookie `lang=es`, que el navegador manda en todos los pedidos; el cliente no la escribe. El backend responde `Content-Language`. Cambió el 2026-12-06: antes iba en la query (§18.1). | Tomada | §19.1 |
 | F26 | Géneros | Los traduce el backend: `GET /api/genres` devuelve pares `{ value, label }`. El valor va en la URL, en el filtro y en las vistas de películas; el frontend muestra la etiqueta. | Tomada | §18.5, §19.5 |
-| F27 | Aviso del idioma del contenido | `Content-Language` en la respuesta (05 §1.1). La interfaz muestra "Traducido con IA" o "Se muestra en inglés…". | Tomada | §19.3 |
+| F27 | Aviso del idioma del contenido | `Content-Language` en la respuesta (05 §1.1), con todos sus valores. La interfaz muestra "Traducido con IA"; "Traducido con IA" y "Algunos textos se muestran en inglés…" si vino `es, en`; o "Se muestra en inglés…". Cambió el 2026-12-08: se agregó el aviso parcial (cambio 02). | Tomada | §19.3 |
 | F28 | Datos de `/audit` | Se muestran como están guardados en los dos idiomas; solo se traducen las etiquetas. | Propuesta | §11, §18.5 |
 | F29 | Dirección visual | "La sala se apaga", con los tokens de la §20.3. | Propuesta | §20 |
 | F30 | Tipografía | Archivo variable (peso y ancho), servida desde el mismo origen. | Propuesta | §20.3 |
@@ -498,7 +498,7 @@ Cada test lleva en el nombre el ID del caso de la spec que cubre (`N3`, `E2`, `R
 | 03 §7 (logs) | Q6 |
 | 03 §8 (redes) | §2 |
 | 02 §7 (qué habilita cada estado) | §5 |
-| RF-LLM-01 (traducción de sinopsis y reseñas desde la interfaz; la traducción la hace el backend) | §18, §19, B1–B10; F10, F25–F27 |
+| RF-LLM-01 (traducción de sinopsis y reseñas desde la interfaz; la traducción la hace el backend) | §18, §19, B1–B11; F10, F25–F27 |
 | Enunciado §8 (traducción a un idioma seleccionable desde la interfaz) | §18.2, §19 |
 | 05 §1.1 (cookie `lang` y `Content-Language`) | §19.1, §19.3, §19.5, N10 |
 | 03 §4.1 (parámetros inválidos): el idioma no es un parámetro del pedido | §19.1 |
@@ -640,9 +640,10 @@ El idioma viaja en la misma cookie que guarda la elección del idioma (§18.1), 
 
 Traducir con un modelo local puede fallar o tardar. Por ejemplo, durante el cold start el `llm-adapter` está ocupado infiriendo notas. Por eso la interfaz dice la verdad sobre en qué idioma está cada texto.
 
-- **El frontend lee el encabezado `Content-Language` de la respuesta** (05 §1.1). Lo mira solo en las respuestas que traen texto libre traducible: la ficha (`plot`, `fullplot`), las reseñas de la ficha y las reseñas del usuario. Los géneros no llevan aviso: son etiquetas cortas y su falta de traducción se nota sola.
+- **El frontend lee el encabezado `Content-Language` de la respuesta** (05 §1.1), con todos sus valores separados por coma; de cada uno toma el idioma principal (`es-AR` cuenta como `es`). Lo mira solo en las respuestas que traen texto libre traducible: la ficha (`plot`, `fullplot`), las reseñas de la ficha y las reseñas del usuario. Los géneros no llevan aviso: son etiquetas cortas y su falta de traducción se nota sola.
 - **Interfaz en español y `Content-Language: es`:** junto a la sinopsis, y arriba de la lista de reseñas, una etiqueta discreta "Traducido con IA", con el color de la IA (§20.2).
-- **Interfaz en español y `Content-Language` ausente o distinto de `es`:** en el mismo lugar, "Se muestra en inglés: la traducción no está disponible en este momento." No es un error y no bloquea nada.
+- **Interfaz en español y `Content-Language` con `es` y otro idioma (`es, en`):** el backend tradujo una parte y dejó el resto en inglés porque no se pudo traducir (05 §1.1). En el mismo lugar, la etiqueta "Traducido con IA" y al lado "Algunos textos se muestran en inglés: no se pudieron traducir." No es un error. No se marca cuál quedó en inglés: se ve al leerlo, y marcarlo pediría un campo por texto en las vistas del contrato.
+- **Interfaz en español y `Content-Language` ausente o sin `es`:** en el mismo lugar, "Se muestra en inglés: la traducción no está disponible en este momento." No es un error y no bloquea nada.
 - **Interfaz en inglés:** no hay aviso.
 - El aviso no aparece si no hay sinopsis o si la página de reseñas está vacía, ni mientras se ve el idioma anterior (J7). La destacada del inicio no lo lleva (J2).
 
@@ -660,8 +661,8 @@ Está escrito en el contrato, [05-apis.md](../../contratos/05-apis.md) §1.1, ma
 1. **Cookie `lang` opcional en todas las rutas de `/api`** (F25). Sin la cookie, los datos van como están guardados, en inglés. Con `lang=es`, los textos traducibles van en español, si se pueden traducir. Otro valor se trata como inglés, sin error. Las respuestas que cambian según la cookie deberían llevar `Vary: Cookie`.
 2. **Géneros (F26).** `GET /api/genres` devuelve pares `{ "items": [ { "value": "Sci-Fi", "label": "Ciencia ficción" } ] }`, con la etiqueta en el idioma pedido. El filtro sigue usando el valor (`GET /api/movies?genre=Sci-Fi`), y `genres` de `MovieSummary` y `MovieDetail` sigue trayendo valores.
 3. **Qué se traduce** (RF-LLM-01): `plot` y `fullplot` de `MovieDetail`, `comment` de `PublicReview` y las etiquetas de los géneros. **Qué no:** identificadores; títulos y nombres propios (`title`, `cast`, `directors`, `writers`, `user_name`); valores de vocabulario cerrado (el frontend traduce sus etiquetas, §18.5); y los datos de auditoría (`before`, `after`, `justification`), que son evidencia (F28).
-4. **`Content-Language`** en las respuestas que traen texto libre traducible: `es` si todos esos textos están en español, y `en` si alguno se devolvió en el original.
-5. **Una lectura nunca falla por la traducción.** Si el LLM no responde a tiempo, el backend devuelve el original con `Content-Language: en`.
+4. **`Content-Language`** en las respuestas que traen texto libre traducible: `es` si todos esos textos están en español, `es, en` si algunos quedaron en el original porque no se pudieron traducir, y `en` si ninguno está en español.
+5. **Una lectura nunca falla por la traducción.** Si el LLM no responde a tiempo, el backend devuelve lo que ya tenía traducido y el resto en el original (`es, en`), o todo el original con `Content-Language: en` si no tenía nada.
 6. **Las traducciones se guardan**, por documento, campo e idioma: el proxy de nginx corta a los 30 s (`proxy_read_timeout`) y un modelo local tarda segundos por texto.
 
 | # | Escenario | Entonces |
@@ -676,6 +677,7 @@ Está escrito en el contrato, [05-apis.md](../../contratos/05-apis.md) §1.1, ma
 | B8 | Nivel 4: cada ruta de 05 §1 con la cookie `lang=es` | Responde con la misma forma que sin la cookie. Para `/api/genres`, cualquiera de las dos formas de §19.4. |
 | B9 | `GET /api/genres` devuelve strings (backend actual) | El filtro funciona; las etiquetas son los valores. |
 | B10 | `GET /api/genres` devuelve pares | Se muestran las etiquetas, se filtra por el valor y un `genre` de la URL que no es un valor de la lista se ignora (C5). |
+| B11 | Ficha y reseñas en español con `Content-Language: es, en` | Sinopsis y reseñas como vienen, cada una con "Traducido con IA" y "Algunos textos se muestran en inglés…", sin "Se muestra en inglés: la traducción no está disponible…". |
 
 ---
 
