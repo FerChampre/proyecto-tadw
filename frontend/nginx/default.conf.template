@@ -1,0 +1,88 @@
+# nginx del frontend (plan §5). Al arrancar, la imagen oficial copia este archivo a
+# /etc/nginx/conf.d/default.conf reemplazando la variable de entorno BACKEND_URL. Solo
+# reemplaza las variables de entorno definidas, así que las de nginx ($uri, $status...)
+# quedan intactas. Este archivo se incluye dentro del bloque http de nginx.conf.
+
+# Log de accesos (spec Q6, 03 §7): una línea JSON por pedido. level sale del status.
+map $status $log_level {
+    ~^5     error;
+    ~^4     warn;
+    default info;
+}
+
+# path es la ruta pedida, sin la query. No se usa $uri porque try_files la cambia a
+# /index.html en el fallback de la SPA.
+map $request_uri $log_path {
+    ~^(?<log_path_only>[^?]*) $log_path_only;
+}
+
+log_format json escape=json
+    '{"ts":"$time_iso8601","level":"$log_level","service":"frontend","msg":"request",'
+    '"method":"$request_method","path":"$log_path","status":$status,"duration_s":$request_time}';
+
+server {
+    # Solo IPv4: el compose publica 8080:8000 por IPv4. Para probar desde adentro del
+    # contenedor, usar 127.0.0.1 (localhost puede resolver a ::1).
+    listen 8000;
+
+    root /usr/share/nginx/html;
+    server_tokens off;
+    access_log /dev/stdout json;
+
+    # DNS de Docker: el backend se resuelve en cada pedido y no al arrancar, así nginx
+    # levanta aunque el backend todavía no exista (spec N2).
+    resolver 127.0.0.11 valid=10s;
+    resolver_timeout 5s;
+
+    gzip on;
+    gzip_vary on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+
+    # add_header no se hereda si la location define el suyo: los encabezados de
+    # seguridad (spec Q5) se incluyen en cada location.
+
+    location = /health {
+        access_log off;
+        include /etc/nginx/snippets/security-headers.conf;
+        default_type application/json;
+        return 200 '{"status": "ok"}';
+    }
+
+    location /api/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        # Sin URI después del host, proxy_pass reenvía la ruta y la query tal cual
+        # llegaron: /api/movies?q=x llega al backend como /api/movies?q=x (03 §4).
+        set $backend ${BACKEND_URL};
+        proxy_pass $backend;
+        proxy_http_version 1.1;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 70s;
+        # proxy_intercept_errors queda apagado: los 4xx y 5xx del backend pasan sin
+        # cambios (N5). Solo el 502 y el 504 que genera nginx cuando no alcanza al
+        # backend se convierten en el 503 en JSON (N2, F8).
+        error_page 502 504 = @backend_unavailable;
+    }
+
+    location @backend_unavailable {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Retry-After 5 always;
+        # Sin tipos por extensión: /api/x.js también responde JSON.
+        types { }
+        default_type application/json;
+        return 503 '{"error":{"code":"dependency_unavailable","message":"backend temporarily unavailable","details":null}}';
+    }
+
+    # Archivos de vite build con hash en el nombre (N7).
+    location /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+
+    # Fallback de la SPA: /movies/{id}, /audit, etc. sirven index.html (N6).
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache";
+        try_files $uri /index.html;
+    }
+}

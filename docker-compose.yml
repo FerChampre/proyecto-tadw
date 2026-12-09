@@ -1,0 +1,297 @@
+# DCIC-Flix26: orquestación de todos los servicios.
+#
+# Basado en docs/contratos/: 02 §10 (requisitos del compose), 03 §4-§9 (HTTP,
+# configuración, redes y acceso a Mongo) y 04 §2 (topología de RabbitMQ).
+#
+#   Levantar:            docker compose up --build
+#   Cold start de cero:  docker compose down -v && docker compose up --build
+#
+# No hace falta ningún .env: todos los valores por defecto están acá (03 §5).
+
+name: dcic-flix26
+
+# --- Variables comunes (03 §5) ---------------------------------------------
+
+x-retry-env: &retry-env
+  RETRY_MAX_BACKOFF_S: "30"
+
+x-mongo-env: &mongo-env
+  # Sin credenciales por ahora (03 §9): el aislamiento lo da data_net.
+  MONGO_URI: mongodb://mongo:27017/peliculas-proyectos
+  MONGO_TIMEOUT_S: "10"
+
+x-rabbitmq-env: &rabbitmq-env
+  # Credencial de desarrollo, no secreta: rabbitmq solo es alcanzable desde
+  # app_net, que es interna. El usuario está en rabbitmq/definitions.json.
+  RABBITMQ_URI: amqp://app:app@rabbitmq:5672/
+  RABBITMQ_TIMEOUT_S: "10"
+
+# Reseñas por pedido al LLM: el sanitizer arma sus lotes con este número y el
+# llm-adapter lo usa como máximo por pedido. Se cambia acá, en un solo lugar.
+x-llm-batch: &llm-batch
+  LLM_BATCH_SIZE: "20"
+
+# LLM local (docs/sdd/llm-adapter/spec.md §2, plan §4.1 y §4.8). Cada valor se define una sola
+# vez y lo usan ollama y llm-adapter. Se pueden pisar desde el shell, por ejemplo:
+#   LLM_MODEL=gemma3:1b docker compose up --build
+# Modelo que sirve ollama (se descarga en su build) y que pide el adaptador.
+x-llm-model: &llm-model ${LLM_MODEL:-qwen2.5:0.5b}
+# Llamadas al modelo en curso a la vez: slots de Ollama (OLLAMA_NUM_PARALLEL) y
+# límite global del adaptador (LLM_MAX_CONCURRENCY). Con 4, un lote de 20 son 4
+# llamadas de 5 en una sola ronda; medido en una CPU de 4 núcleos, rinde un 13 % más
+# que 2 (docs/sdd/llm-adapter/BENCHMARK.md). Más no sirve mientras el sanitizer mande de a un lote.
+x-llm-slots: &llm-slots ${LLM_MAX_CONCURRENCY:-4}
+
+x-app: &app
+  restart: on-failure
+
+services:
+
+  # --- Infraestructura --------------------------------------------------------
+
+  mongo:
+    image: mongo:8.0
+    hostname: mongo
+    restart: on-failure
+    # El script de la cátedra (dataset/dataset/mongo-init.sh) descomprime el
+    # dataset dentro de /docker-entrypoint-initdb.d y corre como el usuario
+    # mongodb del contenedor. Con la carpeta del repo montada ahí, en Linux no
+    # tiene permiso de escritura. Por eso se monta de solo lectura en /seed y se
+    # copia al contenedor antes de arrancar. La imagen oficial y el script de la
+    # cátedra quedan intactos. Los scripts de initdb.d solo corren con el
+    # volumen vacío (cold start).
+    entrypoint:
+      - bash
+      - -c
+      - cp /seed/* /docker-entrypoint-initdb.d/ && chown -R mongodb /docker-entrypoint-initdb.d && exec docker-entrypoint.sh mongod
+    volumes:
+      - ./dataset/dataset:/seed:ro
+      - mongo_data:/data/db
+    healthcheck:
+      # Se conecta por el nombre del host y no por localhost: mientras corre la
+      # carga inicial, mongod solo escucha en 127.0.0.1, así que el servicio
+      # recién queda sano cuando el dataset terminó de cargarse.
+      test: ["CMD", "mongosh", "--quiet", "--host", "mongo", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks: [data_net]
+
+  rabbitmq:
+    image: rabbitmq:4
+    # Hostname fijo: sin él, cada contenedor nuevo arranca con el stream vacío y
+    # hasta un warm start pierde el estado (02 §4).
+    hostname: rabbitmq
+    restart: on-failure
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/20-dcic-flix26.conf:ro
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    networks: [app_net]
+
+  # --- Servicios --------------------------------------------------------------
+
+  frontend:
+    <<: *app
+    build: ./frontend
+    # Único servicio publicado en el host (03 §4).
+    ports:
+      - "8080:8000"
+    environment:
+      BACKEND_URL: http://backend:8000
+    networks: [frontend_net]
+
+  backend:
+    <<: *app
+    build: ./backend
+    environment:
+      <<: [*retry-env, *rabbitmq-env]
+      CATALOG_API_URL: http://catalog-api:8000
+      CATALOG_API_TIMEOUT_S: "5"
+      RECOMMENDER_URL: http://recommender:8000
+      RECOMMENDER_TIMEOUT_S: "2"
+      AUDITOR_URL: http://auditor:8000
+      AUDITOR_TIMEOUT_S: "5"
+      TRANSLATOR_URL: http://translator:8000
+      TRANSLATOR_TIMEOUT_S: "55"
+      CHATBOT_URL: http://chatbot:8000
+      CHATBOT_TIMEOUT_S: "45"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks: [frontend_net, app_net]
+
+  catalog-api:
+    <<: *app
+    build: ./catalog-api
+    environment:
+      <<: [*retry-env, *mongo-env, *rabbitmq-env]
+    depends_on:
+      mongo:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks: [app_net, data_net]
+
+  sanitizer:
+    # Worker sin HTTP. Termina con código 0 al curar o si encuentra la marca de
+    # curación (warm start); restart: on-failure no lo vuelve a levantar.
+    <<: *app
+    build: ./sanitizer
+    environment:
+      <<: [*retry-env, *mongo-env, *rabbitmq-env, *llm-batch]
+      LLM_ADAPTER_URL: http://llm-adapter:8000
+      # Mayor que LLM_TIMEOUT_S del adaptador, para que su 503 llegue antes.
+      LLM_ADAPTER_TIMEOUT_S: "90"
+      # Ante un 503 del adaptador (ningún modelo disponible), el mismo lote se reenvía
+      # cada tantos segundos, sin límite: no avanza ni se descarta. Igual a su Retry-After.
+      LLM_ADAPTER_RETRY_S: "5"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks: [app_net, data_net]
+
+  llm-adapter:
+    <<: *app
+    build: ./llm-adapter
+    environment:
+      <<: [*retry-env, *llm-batch]
+      # Sin modelo, para desarrollar: LLM_PROVIDER=fake docker compose up
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai_compatible}
+      LLM_BASE_URL: http://ollama:11434/v1
+      LLM_MODEL: *llm-model
+      LLM_TRANSLATION_MODEL: *llm-model
+      LLM_TIMEOUT_S: "60"
+      # Reseñas por llamada al modelo. Con el contexto de 2048 tokens de ollama entran
+      # hasta unas 12; para más, subir también OLLAMA_CONTEXT_LENGTH (ollama/Dockerfile).
+      LLM_ITEMS_PER_CALL: ${LLM_ITEMS_PER_CALL:-5}
+      LLM_MAX_CONCURRENCY: *llm-slots
+      # Modelo remoto: /v1/rating-inference y /v1/chat llaman primero a Gemini (gate
+      # compartido) y usan ollama de respaldo. Sin key (GEMINI_API_KEY en .env)
+      # queda apagado y todo va a ollama. Plan gratuito: 500 pedidos/día y 15 RPM; los
+      # límites evitan gastar pedidos en 429. /v1/translate y el calentamiento siempre usan ollama.
+      LLM_REMOTE_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_REMOTE_MODEL: ${LLM_REMOTE_MODEL:-gemini-3.5-flash-lite}
+      LLM_REMOTE_DAILY_LIMIT: "500"
+      LLM_REMOTE_RPM: "15"
+    # service_started y no service_healthy: el adaptador tolera que ollama no esté
+    # listo (responde 503 y el sanitizer reintenta).
+    depends_on:
+      ollama:
+        condition: service_started
+    # egress_net: salida a internet opcional solo para llm-adapter -> Gemini cuando se
+    # configura GEMINI_API_KEY (/v1/translate y ollama nunca salen a internet).
+    # Para aislar completamente el stack sin salida externa: LLM_EGRESS_INTERNAL=true.
+    networks: [app_net, llm_net, egress_net]
+
+  # Servidor del modelo local. Sin puertos en el host y sin salida a internet: el
+  # modelo se descarga durante el build (ollama/Dockerfile).
+  ollama:
+    <<: *app
+    build:
+      context: ./ollama
+      args:
+        LLM_MODEL: *llm-model
+    environment:
+      OLLAMA_NUM_PARALLEL: *llm-slots
+    networks: [llm_net]
+
+  recommender:
+    <<: *app
+    build: ./recommender
+    environment:
+      <<: [*retry-env, *rabbitmq-env]
+      CATALOG_API_URL: http://catalog-api:8000
+      # La exportación es larga (NDJSON con todo el catálogo y las reseñas).
+      CATALOG_API_TIMEOUT_S: "120"
+      MODEL_DIR: /data/model
+    volumes:
+      - recommender_model:/data/model
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks: [app_net]
+
+  auditor:
+    <<: *app
+    build: ./auditor
+    environment:
+      <<: [*retry-env, *mongo-env, *rabbitmq-env]
+    depends_on:
+      mongo:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks: [app_net, data_net]
+
+  translator:
+    <<: *app
+    build: ./translator
+    environment:
+      <<: *llm-batch
+      LLM_ADAPTER_URL: http://llm-adapter:8000
+      LLM_ADAPTER_TIMEOUT_S: "48"
+      TRANSLATION_MAX_ITEMS: "100"
+      CACHE_DB_PATH: /data/cache/translations.db
+      CACHE_MAX_ENTRIES: "50000"
+    volumes:
+      - translator_cache:/data/cache
+    depends_on:
+      llm-adapter:
+        condition: service_started
+    networks: [app_net]
+
+  chatbot:
+    <<: *app
+    build: ./chatbot
+    environment:
+      <<: *retry-env
+      CATALOG_API_URL: http://catalog-api:8000
+      CATALOG_API_TIMEOUT_S: "5"
+      RECOMMENDER_URL: http://recommender:8000
+      RECOMMENDER_TIMEOUT_S: "5"
+      LLM_ADAPTER_URL: http://llm-adapter:8000
+      LLM_ADAPTER_TIMEOUT_S: "35"
+    depends_on:
+      catalog-api:
+        condition: service_started
+      recommender:
+        condition: service_started
+      llm-adapter:
+        condition: service_started
+    networks: [app_net]
+
+# --- Redes (03 §8) ------------------------------------------------------------
+
+networks:
+  # No es interna: Docker no permite publicar puertos desde una red interna.
+  frontend_net: {}
+  app_net:
+    internal: true
+  data_net:
+    internal: true
+  # Solo llm-adapter y ollama. Ollama no necesita salida a internet (03 §8).
+  llm_net:
+    internal: true
+  # Salida a internet opcional (no interna por defecto), usada solo por llm-adapter
+  # para llegar a generativelanguage.googleapis.com cuando hay GEMINI_API_KEY;
+  # las demás redes internas no tienen salida. Con LLM_EGRESS_INTERNAL=true queda interna.
+  egress_net:
+    internal: ${LLM_EGRESS_INTERNAL:-false}
+
+# --- Volúmenes (02 §10) ---------------------------------------------------------
+
+volumes:
+  mongo_data:
+  rabbitmq_data:
+  recommender_model:
+  translator_cache:
