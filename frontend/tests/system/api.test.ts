@@ -55,6 +55,7 @@ describe("Estado, usuarios y géneros", () => {
     expect(body.features, `features no corresponde al estado ${body.state}`).toEqual({
       vote: body.state === "curation_finished" || body.state === "indexed",
       recommendations: body.state === "indexed",
+      chat: body.state === "indexed",
     });
   });
 

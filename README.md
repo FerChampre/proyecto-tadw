@@ -60,13 +60,12 @@ docker compose down -v && docker compose up --build
 
 Ninguna es necesaria. Las variables se pasan desde el shell o en un `.env` (ver `.env.example`).
 
-| Variable o archivo | Efecto |
+| Variable | Efecto |
 |---|---|
 | `GEMINI_API_KEY=<key>` | Activa Gemini (`gemini-3.5-flash-lite`) como modelo principal para la imputación de notas y el chat, con Ollama de respaldo automático. Tiene límites de 500 pedidos por día y 15 por minuto. Sin la clave, todo corre en local. |
 | `LLM_MODEL=<modelo>` | Usa otro modelo de Ollama, por ejemplo `gemma3:1b`. Se descarga en el build. |
 | `LLM_PROVIDER=fake` | El adaptador responde de forma determinista, sin LLM. Sirve para desarrollar. |
 | `LLM_EGRESS_INTERNAL=true` | Corta la única salida a internet (`egress_net`) y deja el stack totalmente offline. |
-| `docker-compose.gpu.yml` | GPU NVIDIA opcional para Ollama: `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build`. Requiere el NVIDIA Container Toolkit. |
 
 ---
 
@@ -382,7 +381,6 @@ La respuesta trae el texto y **tarjetas de las películas citadas**, que enlazan
 ```text
 .
 ├── docker-compose.yml        # Orquestación completa (redes, volúmenes, healthchecks)
-├── docker-compose.gpu.yml    # GPU opcional para ollama
 ├── dataset/dataset/          # Dataset y script de inicialización de la cátedra
 ├── rabbitmq/                 # definitions.json (topología) y rabbitmq.conf
 ├── ollama/                   # Imagen del modelo local (se descarga en el build)
@@ -412,7 +410,7 @@ La respuesta trae el texto y **tarjetas de las películas citadas**, que enlazan
 | [`contratos/04-mensajes.md`](docs/contratos/04-mensajes.md) | Topología de RabbitMQ y formato de los mensajes. |
 | [`contratos/05-apis.md`](docs/contratos/05-apis.md) | APIs HTTP de todos los servicios. |
 | [`contratos/06-reglas-de-curacion.md`](docs/contratos/06-reglas-de-curacion.md) | Reglas de normalización y de curación. |
-| [`sdd/`](docs/sdd/) | `spec`, `plan` y `tasks` de `sanitizer`, `llm-adapter`, `auditor` y `frontend`, y el benchmark del LLM. |
+| [`sdd/`](docs/sdd/) | Especificaciones de los 9 servicios: `spec` y `tasks` de cada uno, más `plan` o `proposal` y `design`, y en `cambios/` las modificaciones posteriores. Incluye el benchmark del LLM ([`BENCHMARK.md`](docs/sdd/llm-adapter/BENCHMARK.md)). |
 
 ---
 
