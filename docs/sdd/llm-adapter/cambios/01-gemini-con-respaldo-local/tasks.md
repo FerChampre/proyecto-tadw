@@ -82,7 +82,7 @@ Las pruebas contra Gemini se hicieron con pocas llamadas reales (cada una gasta 
 
 ### T18 — Compose y archivos de entorno
 - **Qué:**
-  - en `llm-adapter.environment`, las variables `LLM_REMOTE_*`, con la key tomada de `SANITIZER_GEMINI_API_KEY`;
+  - en `llm-adapter.environment`, las variables `LLM_REMOTE_*`, con la key tomada de `GEMINI_API_KEY`;
   - la red `egress_net`, no interna y solo para el adaptador, con su comentario;
   - el comentario de `llm_net`;
   - `.env.example` y `.gitignore` con `.env`.
@@ -97,7 +97,7 @@ Las pruebas contra Gemini se hicieron con pocas llamadas reales (cada una gasta 
   - **Tests:** todos en verde con `-race`; `cmd/bench` compila.
   - **Arranque:** `remote_enabled=true`, `remote_model=gemini-3.5-flash-lite`, sin la key, y "modelo cargado" en 536 ms (local).
   - **Llamadas reales:** 3 pedidos (3, 1 y 20 reseñas), todos con `remote_calls=1 local_items=0`. Las justificaciones son oraciones completas, sin comillas, de 51 a 86 caracteres. La inyección de prompt no funcionó.
-  - **Respaldo:** con `SANITIZER_GEMINI_API_KEY=invalida`, 400 → pausa de 10 min (log `error`) → `200` desde ollama con `local_items=3`; los pedidos siguientes, con `remote_calls=0`. El modelo local siguió cortando las reseñas con comillas (spec §9).
+  - **Respaldo:** con `GEMINI_API_KEY=invalida`, 400 → pausa de 10 min (log `error`) → `200` desde ollama con `local_items=3`; los pedidos siguientes, con `remote_calls=0`. El modelo local siguió cortando las reseñas con comillas (spec §9).
   - **Curación completa** (`docker compose down -v` y `up -d --build`):
     - F5 imputó 2.129 reseñas en 7 min 42 s (la base tardaba 9,5 min);
     - 97 llamadas a Gemini, una con timeout, que pausó el remoto 60 s;

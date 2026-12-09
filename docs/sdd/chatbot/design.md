@@ -21,7 +21,7 @@ Restricciones técnicas del entorno:
 **Non-Goals:**
 - No introduce servidores MCP, LangChain ni bases vectoriales externas (Chroma/Qdrant/etc.).
 - No persiste historial de conversaciones en MongoDB ni Redis (el chat es *stateless*; el cliente envía la ventana de historial en cada petición).
-- No agrega una segunda API key separada de Gemini (comparte `LLM_REMOTE_API_KEY` / `SANITIZER_GEMINI_API_KEY`, dado que en `indexed` el sanitizador ya finalizó).
+- No agrega una segunda API key separada de Gemini (comparte `LLM_REMOTE_API_KEY` / `GEMINI_API_KEY`, dado que en `indexed` el sanitizador ya finalizó).
 
 ## Decisions
 

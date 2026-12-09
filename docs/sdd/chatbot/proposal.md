@@ -29,5 +29,5 @@
   - `backend/`: `internal/config`, `internal/state`, `internal/clients/chatbot.go`, `internal/httpapi`, `cmd/backend/main.go` y tests unitarios.
   - `frontend/`: cliente `postChat` y tipos (`src/api/{types,endpoints,endpoints.test}.ts`), handler MSW en `src/test/mockBackend.ts`, estado de drawer en `src/components/headerContext.tsx`, íconos en `src/components/icons.tsx`, disparador en `src/components/Header.*`, montaje en `src/components/Layout.tsx` y componentes/tests `src/components/ChatDrawer.*` (sin modificar páginas, rutas ni configuración de build).
   - `docker-compose.yml`: servicio `chatbot` (`app_net`) y env vars en `backend`.
-- **Sin cambios en:** `catalog-api/`, `auditor/`, `sanitizer/`, `translator/`, `rabbitmq/`, `dataset/` ni `.env.example` (reutiliza `SANITIZER_GEMINI_API_KEY` → `LLM_REMOTE_API_KEY`).
+- **Sin cambios en:** `catalog-api/`, `auditor/`, `sanitizer/`, `translator/`, `rabbitmq/`, `dataset/` ni `.env.example` (reutiliza `GEMINI_API_KEY` → `LLM_REMOTE_API_KEY`).
 - **Aislamiento de red y datos:** `chatbot` opera únicamente en `app_net` sin acceso a MongoDB ni a internet (`egress_net` sigue restringida exclusivamente a `llm-adapter`).

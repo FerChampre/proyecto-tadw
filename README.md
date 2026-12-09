@@ -62,7 +62,7 @@ Ninguna es necesaria. Las variables se pasan desde el shell o en un `.env` (ver 
 
 | Variable o archivo | Efecto |
 |---|---|
-| `SANITIZER_GEMINI_API_KEY=<key>` | Activa Gemini (`gemini-3.5-flash-lite`) como modelo principal para la imputación de notas y el chat, con Ollama de respaldo automático. Tiene límites de 500 pedidos por día y 15 por minuto. Sin la clave, todo corre en local. |
+| `GEMINI_API_KEY=<key>` | Activa Gemini (`gemini-3.5-flash-lite`) como modelo principal para la imputación de notas y el chat, con Ollama de respaldo automático. Tiene límites de 500 pedidos por día y 15 por minuto. Sin la clave, todo corre en local. |
 | `LLM_MODEL=<modelo>` | Usa otro modelo de Ollama, por ejemplo `gemma3:1b`. Se descarga en el build. |
 | `LLM_PROVIDER=fake` | El adaptador responde de forma determinista, sin LLM. Sirve para desarrollar. |
 | `LLM_EGRESS_INTERNAL=true` | Corta la única salida a internet (`egress_net`) y deja el stack totalmente offline. |
@@ -72,8 +72,7 @@ Ninguna es necesaria. Las variables se pasan desde el shell o en un `.env` (ver 
 
 ## 2. Arquitectura
 
-<!-- TODO: reemplazar la ruta por la del diagrama exportado de diagrams.net (PDF o SVG). -->
-> **Diagrama de arquitectura completo:** [`docs/diagrama-arquitectura.pdf`](docs/diagrama-arquitectura.pdf)
+> [Ver el diagrama de arquitectura](docs/diagrama-arquitectura.md)
 
 Los servicios se separaron según quién es dueño de cada dato y qué patrón de carga tiene, no según quién los consume. Cada colección de Mongo tiene un único escritor en cada momento. Como cada servicio elige su lenguaje, no hay código compartido: todo acuerdo entre servicios está escrito en los contratos de [`docs/contratos/`](docs/contratos/).
 
@@ -143,7 +142,7 @@ Toda la topología se declara en `rabbitmq/definitions.json` y el broker la carg
 
 ## 3. Redes y seguridad
 
-El diagrama completo está en el archivo citado en la [§2](#2-arquitectura). Este muestra qué servicio está en qué red:
+El diagrama de la [§2](#2-arquitectura) muestra la comunicación entre servicios. El siguiente muestra a qué red pertenece cada servicio.
 
 ```mermaid
 flowchart LR
@@ -260,7 +259,7 @@ Unas 2.100 reseñas tienen un comentario detallado en inglés pero no tienen una
 - **El LLM se usa "como función", no como agente.** El `sanitizer` manda lotes de 20 reseñas (`LLM_BATCH_SIZE`). El adaptador los parte en llamadas de 5, con hasta 4 en paralelo, y pide una salida JSON con un esquema de orden fijo. Después valida cada resultado: la nota tiene que ser un entero de 1 a 5. El adaptador no decide nada sobre los datos: el `sanitizer` lee cada resultado, decide qué hacer y es el único que escribe en Mongo.
 - **Modelo local `qwen2.5:0.5b`**, elegido con un benchmark sobre reseñas reales ([`BENCHMARK.md`](docs/sdd/llm-adapter/BENCHMARK.md)). Dio 0 % de salidas inválidas, 88,5 % de notas a ±1 de la real y 840 MiB de RAM. Como comparación, `gemma3:270m` dio 70,5 % a ±1, y los modelos de 1B tardaban el doble sin una mejora proporcional.
 - **Justificación.** Con el modelo local, la justificación copiaba la reseña en el 75 % de los casos y ocupaba más de la mitad del tiempo de cada llamada. Por eso el modelo local devuelve solo la nota (85 % a ±1 en la muestra de control), y el registro de auditoría lleva un texto fijo que indica que la nota la infirió el modelo local. Para que la nota se pueda juzgar, `/audit` muestra junto a cada imputación el comentario que se le envió al modelo. Si se configura Gemini, devuelve además una justificación de una oración.
-- **Gemini opcional.** Con `SANITIZER_GEMINI_API_KEY` es el modelo principal para la imputación y el chat, con límites diarios y por minuto. Si falla o se agota la cuota, el adaptador recurre a Ollama automáticamente. La traducción usa siempre el modelo local.
+- **Gemini opcional.** Con `GEMINI_API_KEY` es el modelo principal para la imputación y el chat, con límites diarios y por minuto. Si falla o se agota la cuota, el adaptador recurre a Ollama automáticamente. La traducción usa siempre el modelo local.
 - **Errores.** Si el modelo devuelve una salida inválida para una reseña, el `sanitizer` la elimina: hace un solo intento por reseña y la eliminación queda auditada como `deleted`. Si en cambio el adaptador no está disponible (timeout o `503`), se reenvía el mismo lote, sin límite y sin eliminar nada, y el estado sigue en `curation_started`.
 - **Memoria acotada.** Con `LLAMA_ARG_CACHE_RAM=0` en `ollama/Dockerfile` se evita que la caché de prompts de `llama-server` crezca unos 2,5 GB durante la curación.
 

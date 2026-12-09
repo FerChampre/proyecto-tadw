@@ -176,10 +176,10 @@ services:
       LLM_ITEMS_PER_CALL: ${LLM_ITEMS_PER_CALL:-5}
       LLM_MAX_CONCURRENCY: *llm-slots
       # Modelo remoto: /v1/rating-inference y /v1/chat llaman primero a Gemini (gate
-      # compartido) y usan ollama de respaldo. Sin key (SANITIZER_GEMINI_API_KEY en .env)
+      # compartido) y usan ollama de respaldo. Sin key (GEMINI_API_KEY en .env)
       # queda apagado y todo va a ollama. Plan gratuito: 500 pedidos/día y 15 RPM; los
       # límites evitan gastar pedidos en 429. /v1/translate y el calentamiento siempre usan ollama.
-      LLM_REMOTE_API_KEY: ${SANITIZER_GEMINI_API_KEY:-}
+      LLM_REMOTE_API_KEY: ${GEMINI_API_KEY:-}
       LLM_REMOTE_MODEL: ${LLM_REMOTE_MODEL:-gemini-3.5-flash-lite}
       LLM_REMOTE_DAILY_LIMIT: "500"
       LLM_REMOTE_RPM: "15"
@@ -189,7 +189,7 @@ services:
       ollama:
         condition: service_started
     # egress_net: salida a internet opcional solo para llm-adapter -> Gemini cuando se
-    # configura SANITIZER_GEMINI_API_KEY (/v1/translate y ollama nunca salen a internet).
+    # configura GEMINI_API_KEY (/v1/translate y ollama nunca salen a internet).
     # Para aislar completamente el stack sin salida externa: LLM_EGRESS_INTERNAL=true.
     networks: [app_net, llm_net, egress_net]
 
@@ -283,7 +283,7 @@ networks:
   llm_net:
     internal: true
   # Salida a internet opcional (no interna por defecto), usada solo por llm-adapter
-  # para llegar a generativelanguage.googleapis.com cuando hay SANITIZER_GEMINI_API_KEY;
+  # para llegar a generativelanguage.googleapis.com cuando hay GEMINI_API_KEY;
   # las demás redes internas no tienen salida. Con LLM_EGRESS_INTERNAL=true queda interna.
   egress_net:
     internal: ${LLM_EGRESS_INTERNAL:-false}

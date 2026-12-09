@@ -188,7 +188,7 @@ El recorte se cuenta en `truncated`, igual que el de 300 de la base. Después se
 | `LLM_REMOTE_DAILY_LIMIT` | `500` | Intentos por día del Pacífico (§4.1). |
 | `LLM_REMOTE_RPM` | `15` | Pedidos por minuto (§4.2). |
 
-**En el compose**, la key sale de `SANITIZER_GEMINI_API_KEY` del `.env` de la raíz (`LLM_REMOTE_API_KEY: ${SANITIZER_GEMINI_API_KEY:-}`). El `.env` no se versiona (`.gitignore`); `.env.example` muestra la variable vacía.
+**En el compose**, la key sale de `GEMINI_API_KEY` del `.env` de la raíz (`LLM_REMOTE_API_KEY: ${GEMINI_API_KEY:-}`). El `.env` no se versiona (`.gitignore`); `.env.example` muestra la variable vacía.
 
 **Arranque (cambia S1):** el log de arranque suma `remote_enabled`, `remote_model`, `remote_timeout_s`, `daily_limit` y `rpm`. Nunca la key.
 
@@ -261,7 +261,7 @@ Ni la key ni los textos de las reseñas se loguean.
 | **El contador de cuota se pierde al reiniciar el contenedor.** | El 429 diario de Google pausa el remoto hasta la medianoche del Pacífico (U4). |
 | **El peor caso teórico de un pedido iguala el timeout del sanitizer.** Con pedidos concurrentes, la espera por los pedidos por minuto puede llegar a 10 s: 10 + 20 + 60 = 90 s, igual que `LLM_ADAPTER_TIMEOUT_S`. | Con el sanitizer mandando de a uno, la espera no pasa de 4 s (84 s). Si en el futuro hay pedidos concurrentes, bajar `LLM_REMOTE_TIMEOUT_S` o subir el timeout del sanitizer. |
 | **El camino local es más lento con el tope de 120.** Según el plan base (§4.1), con 120 caracteres cada reseña tardaba 0,43 s, contra 0,30 s con 80. Una curación solo local tardaría, extrapolando, unos 13,6 min, cerca de los 15 de R1. | No se midió. Pendiente en T20. |
-| **El benchmark mide Gemini si la key está definida:** `cmd/bench` le pega al adaptador por HTTP. Además, una corrida de 2.139 reseñas gasta unos 107 pedidos. | Para medir ollama, levantar el adaptador sin key (`SANITIZER_GEMINI_API_KEY= docker compose …`). Falta aclararlo en `docker-compose.bench.yml` y `BENCHMARK.md` (T20). |
+| **El benchmark mide Gemini si la key está definida:** `cmd/bench` le pega al adaptador por HTTP. Además, una corrida de 2.139 reseñas gasta unos 107 pedidos. | Para medir ollama, levantar el adaptador sin key (`GEMINI_API_KEY= docker compose …`). Falta aclararlo en `docker-compose.bench.yml` y `BENCHMARK.md` (T20). |
 | **El modelo remoto cambia de nombre o deja de existir.** | Gemini responde 404 → configuración → pausa de 10 min con log `error` → todo sigue en local. El log lo hace visible. |
 | **Los textos de las reseñas salen del sistema hacia Google.** En el plan gratuito, Google puede usar el contenido según sus términos. | Son reseñas del dataset de la cátedra, sin datos de los usuarios: solo se manda el texto numerado, sin ids. Revisar los términos si el dataset cambia. |
 | **Sin internet o sin acceso a Google** (por ejemplo, en la máquina del evaluador con la key definida). | Error de red → no disponible → pausa de 60 s: como mucho un intento por minuto, y el resto va al local. |
@@ -291,7 +291,7 @@ Este cambio contradice documentos que no se actualizaron (T20):
 | A15 | Respaldo | Error del remoto → el pedido completo va al local. Ítems inválidos → solo esos; si el local no está disponible para ellos, el pedido completo es `503` (corregido el 2026-12-08; antes quedaban `invalid_output`). Pedido cancelado por el cliente → sin respaldo. | §3.1 |
 | A16 | Justificación pedida | Tope de 120 caracteres en el esquema (antes 80). Una oración completa, terminada en punto, de 18 palabras como máximo, sin comillas, parafraseando. | §5.1 |
 | A17 | Justificación cortada | Si mide 120 runas o más y no termina en `.!?`, se recorta en el último fin de oración de la segunda mitad o en el último espacio con "…". | §5.2 |
-| A18 | Key opcional | Sin definir o vacía, el remoto está apagado (excepción a S2). Sale de `SANITIZER_GEMINI_API_KEY` del `.env`, que no se versiona. | §6 |
+| A18 | Key opcional | Sin definir o vacía, el remoto está apagado (excepción a S2). Sale de `GEMINI_API_KEY` del `.env`, que no se versiona. | §6 |
 | A19 | Salida a internet | Red `egress_net`, no interna, solo para `llm-adapter`. `ollama` sigue sin salida. | §6 |
 | A20 | Documentación | Este cambio no toca la spec base, el plan base, los contratos ni `DECISIONES_ARQUITECTURA.md`. Queda pendiente (T20). | §11 |
 

@@ -102,7 +102,7 @@ Por `stdout`, **una línea JSON por evento**, con al menos `ts`, `level` (`debug
 | `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `translator`, `chatbot`, `sanitizer`, `llm-adapter`, `rabbitmq` | sí |
 | `data_net` | `mongo`, `catalog-api`, `sanitizer`, `auditor` | sí |
 | `llm_net` | `llm-adapter`, `ollama` | sí: el modelo local de Ollama se descarga durante el build y Ollama nunca tiene salida a internet |
-| `egress_net` | `llm-adapter` | opcional (`internal: ${LLM_EGRESS_INTERNAL:-false}`): salida a internet solo para llamadas opcionales de `llm-adapter` a la API de Gemini cuando hay `SANITIZER_GEMINI_API_KEY`; con `LLM_EGRESS_INTERNAL=true` queda interna |
+| `egress_net` | `llm-adapter` | opcional (`internal: ${LLM_EGRESS_INTERNAL:-false}`): salida a internet solo para llamadas opcionales de `llm-adapter` a la API de Gemini cuando hay `GEMINI_API_KEY`; con `LLM_EGRESS_INTERNAL=true` queda interna |
 
 El `frontend` solo está en `frontend_net`: **no puede resolver `mongo` ni conectarse** (requisito obligatorio del enunciado). Que `frontend_net` no sea interna solo le da salida a internet, no acceso a `mongo`, que está únicamente en `data_net`.
 

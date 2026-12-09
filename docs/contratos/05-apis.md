@@ -155,10 +155,10 @@ Respuesta `200`: un resultado por cada `id`, en cualquier orden.
 | `LLM_TRANSLATION_MODEL` | Opcional: modelo usado en `POST /v1/translate` (por defecto igual a `LLM_MODEL`). |
 | `LLM_BATCH_SIZE` | Máximo de reseñas o textos por pedido. Es la misma variable con la que el sanitizador arma sus lotes: se define una sola vez en el compose. |
 | `LLM_ITEMS_PER_CALL`, `LLM_MAX_CONCURRENCY` | Internas del adaptador: reseñas por llamada al modelo y llamadas en curso a la vez entre todos los pedidos y tareas (`/v1/rating-inference`, `/v1/translate` y `/v1/chat` comparten el mismo semáforo, igual a los slots de Ollama). |
-| `LLM_REMOTE_API_KEY` | Opcional (en compose toma `${SANITIZER_GEMINI_API_KEY:-}`). Si está definida y `LLM_PROVIDER=openai_compatible`, habilita Gemini como primario en `/v1/rating-inference` y `/v1/chat` con gate compartido y respaldo automático en Ollama. Sin key queda apagado. |
+| `LLM_REMOTE_API_KEY` | Opcional (en compose toma `${GEMINI_API_KEY:-}`). Si está definida y `LLM_PROVIDER=openai_compatible`, habilita Gemini como primario en `/v1/rating-inference` y `/v1/chat` con gate compartido y respaldo automático en Ollama. Sin key queda apagado. |
 | `LLM_REMOTE_MODEL`, `LLM_REMOTE_BASE_URL`, `LLM_REMOTE_TIMEOUT_S`, `LLM_REMOTE_DAILY_LIMIT`, `LLM_REMOTE_RPM` | Parámetros del proveedor remoto (`gemini-3.5-flash-lite`, endpoint v1beta de Google, timeout `20` s, límite diario `500` y `15` RPM por defecto). |
 
-Por defecto el adaptador opera 100 % en local contra el servicio `ollama` dentro de `llm_net` (`internal: true`), sin claves ni salida a internet. Cuando se configura `SANITIZER_GEMINI_API_KEY`, `llm-adapter` sale únicamente a Gemini mediante `egress_net` (que puede forzarse a modo interno offline con `LLM_EGRESS_INTERNAL=true`; 03 §8). `/v1/translate` nunca usa el proveedor remoto y `ollama` nunca tiene salida a internet.
+Por defecto el adaptador opera 100 % en local contra el servicio `ollama` dentro de `llm_net` (`internal: true`), sin claves ni salida a internet. Cuando se configura `GEMINI_API_KEY`, `llm-adapter` sale únicamente a Gemini mediante `egress_net` (que puede forzarse a modo interno offline con `LLM_EGRESS_INTERNAL=true`; 03 §8). `/v1/translate` nunca usa el proveedor remoto y `ollama` nunca tiene salida a internet.
 
 El asistente cinéfilo (`RF-LLM-02`) se apoya en `POST /v1/chat` consumido por el microservicio dedicado `chatbot` (§7).
 

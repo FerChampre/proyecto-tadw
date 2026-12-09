@@ -27,7 +27,7 @@ llm-adapter/
         └── openai.go               # systemPrompt nuevo, MaxJustificationChars 120, maxTokensPerItem 120, numberedReviews
 
 docker-compose.yml                  # LLM_REMOTE_* en llm-adapter, red egress_net
-.env.example                        # NUEVO: SANITIZER_GEMINI_API_KEY= (vacía)
+.env.example                        # NUEVO: GEMINI_API_KEY= (vacía)
 .gitignore                          # NUEVO: .env
 ```
 
@@ -186,13 +186,13 @@ Usar `provider.MaxJustificationChars` como umbral ata el recorte al tope real de
 ### 4.8 Compose y archivos de entorno
 
 - **`llm-adapter.environment`:**
-  - `LLM_REMOTE_API_KEY: ${SANITIZER_GEMINI_API_KEY:-}`: sin la variable en el `.env`, queda vacía y el remoto se apaga;
+  - `LLM_REMOTE_API_KEY: ${GEMINI_API_KEY:-}`: sin la variable en el `.env`, queda vacía y el remoto se apaga;
   - `LLM_REMOTE_MODEL: ${LLM_REMOTE_MODEL:-gemini-3.5-flash-lite}`, que se puede pisar desde el shell;
   - `LLM_REMOTE_DAILY_LIMIT: "500"` y `LLM_REMOTE_RPM: "15"`;
   - un comentario explica el remoto, la cuota y que `/v1/translate` y el calentamiento no lo usan.
 - **`llm-adapter.networks`:** `[app_net, llm_net, egress_net]`, con un comentario que dice por qué.
 - **`networks`:** se agrega `egress_net: {}` (no interna), comentada. El comentario de `llm_net` pasa de "Nadie necesita salida a internet" a "Ollama no necesita salida a internet".
-- **`.env.example`** con `SANITIZER_GEMINI_API_KEY=` vacía, y **`.gitignore`** con `.env`, para que la key real no se versione.
+- **`.env.example`** con `GEMINI_API_KEY=` vacía, y **`.gitignore`** con `.env`, para que la key real no se versione.
 
 ## 5. Tests
 
@@ -239,7 +239,7 @@ docker compose exec -T llm-adapter wget -qO- --header 'Content-Type: application
   http://127.0.0.1:8000/v1/rating-inference
 
 # 4. Respaldo: con una key inválida, 400 → pausa de 10 min y 200 desde ollama (local_items>0)
-SANITIZER_GEMINI_API_KEY=invalida docker compose up -d llm-adapter
+GEMINI_API_KEY=invalida docker compose up -d llm-adapter
 docker compose up -d llm-adapter        # vuelve a la key del .env
 
 # 5. Curación completa (gasta ~107 de los 500)

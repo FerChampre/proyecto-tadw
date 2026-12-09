@@ -4,7 +4,7 @@
 **Cátedra:** Tópicos Avanzados de Desarrollo Web — Edición 2026 (DCIC - UNS)  
 **Fuentes base:**
 - Enunciado oficial: [ENUNCIADO_PROYECTO_FINAL_TADW_2026.md](ENUNCIADO_PROYECTO_FINAL_TADW_2026.md)
-- Arquitectura y microservicios definidos: [Diagrama TADW.drawio](https://drive.google.com/file/d/15rnB0FvwGGQBK9Aoipsnz2Hxuurrs3Va/view) (Google Drive)
+- Arquitectura y microservicios definidos: [Diagrama de arquitectura](diagrama-arquitectura.md)
 - Contratos entre servicios: [contratos/](contratos/): modelo canónico, máquina de estados, convenciones, mensajes y APIs
 
 ---
@@ -204,11 +204,10 @@ Funciones de valor agregado implementadas mediante servicios dedicados (`transla
 
 ## 4. Diagrama
 
-El [diagrama](https://drive.google.com/file/d/15rnB0FvwGGQBK9Aoipsnz2Hxuurrs3Va/view) refleja estos RF y los contratos:
+El [diagrama de arquitectura](diagrama-arquitectura.md) refleja estos RF y los contratos:
 
 - Nombres técnicos de la §1.1.
-- Mensajes de RabbitMQ con sus nombres de [contratos/04-mensajes.md](contratos/04-mensajes.md), y el stream `system.state` en lugar de los eventos sueltos.
+- Mensajes de RabbitMQ con sus nombres de [contratos/04-mensajes.md](contratos/04-mensajes.md) y conexiones al stream `system.state` a través de `rabbitmq`.
 - Conexiones HTTP, incluida `backend` → `auditor` para `/audit` (`RF-FE-08`, `RF-BE-03`, `RF-AUD-03/04`), `backend` → `translator` → `llm-adapter` para traducción dinámica (`RF-LLM-01`), `backend` → `chatbot` → `catalog-api` / `recommender` / `llm-adapter` para el chat cinéfilo (`RF-LLM-02`), y el LLM detrás de `llm-adapter`.
-- Una leyenda con las redes Docker ([contratos/03-convenciones.md](contratos/03-convenciones.md) §8), que muestra que `frontend` no alcanza a `mongo` (`RF-CIC-05`).
 
-Implementado en código para `RF-LLM-01` (`backend` → `translator` → `llm-adapter`) y `RF-LLM-02` (`backend` → `chatbot` → `catalog-api` / `recommender` / `llm-adapter`). Queda pendiente exportar e incluir esa actualización en el diagrama visual.
+El [diagrama de redes del README](../README.md#3-redes-y-seguridad) muestra el aislamiento entre `frontend` y `mongo` (`RF-CIC-05`).

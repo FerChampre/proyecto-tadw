@@ -28,7 +28,7 @@ Regla general: **se separa por propiedad de los datos y por patrón de carga, no
 
 ## IA en la curación
 
-- **`llm-adapter` es un servicio aparte.** En el chat se había recomendado unir la parte de IA al sanitizador; quedó separado como el único componente que conoce el LLM, así que cambiar de modelo o de proveedor es cambiar variables de entorno de un solo servicio. Por defecto funciona 100 % en local con un modelo servido por Ollama dentro de `llm_net`, sin API keys ni `.env`. Opcionalmente, si se define `SANITIZER_GEMINI_API_KEY`, `/v1/rating-inference` y `/v1/chat` consultan primero a Gemini (`egress_net`, con límites configurables de RPM/día) y hacen respaldo automático a Ollama (`/v1/translate` y el calentamiento siempre usan el modelo local). `LLM_PROVIDER=fake` da respuestas deterministas sin LLM, para desarrollo y tests ([contratos/05-apis.md](contratos/05-apis.md) §5).
+- **`llm-adapter` es un servicio aparte.** En el chat se había recomendado unir la parte de IA al sanitizador; quedó separado como el único componente que conoce el LLM, así que cambiar de modelo o de proveedor es cambiar variables de entorno de un solo servicio. Por defecto funciona 100 % en local con un modelo servido por Ollama dentro de `llm_net`, sin API keys ni `.env`. Opcionalmente, si se define `GEMINI_API_KEY`, `/v1/rating-inference` y `/v1/chat` consultan primero a Gemini (`egress_net`, con límites configurables de RPM/día) y hacen respaldo automático a Ollama (`/v1/translate` y el calentamiento siempre usan el modelo local). `LLM_PROVIDER=fake` da respuestas deterministas sin LLM, para desarrollo y tests ([contratos/05-apis.md](contratos/05-apis.md) §5).
 - **Se conservó la idea de usar el LLM "como función"**, no como agente con MCP: el sanitizador manda lotes de `LLM_BATCH_SIZE` reseñas (una sola variable en el compose, compartida con el adaptador) y recibe una salida estructurada `{rating, justification}`. El adaptador valida (`rating` entero de 1 a 5, `justification` no vacía; la pide en español y la recorta a 300 caracteres) y marca con `error: "invalid_output"` lo que no cumple. No decide nada sobre los datos: el sanitizador lee cada resultado, decide qué hacer y es el que escribe en Mongo. Los motivos: integridad, auditoría completa por construcción, reproducibilidad del cold start, y que la rúbrica penaliza las dependencias superfluas.
 - Si el adaptador no puede resolver una reseña, el sanitizador la elimina: hace un solo intento por reseña. Si el adaptador no responde o responde `503`, en cambio, reenvía el mismo lote sin límite (cada 5 s ante un `503`) ([contratos/06-reglas-de-curacion.md](contratos/06-reglas-de-curacion.md) §3).
 - Si se usan tools, deben ser **de dominio y acotadas**, no genéricas (`find`/`update` libres). No usar el MCP oficial de Mongo dentro del sistema; sirve solo como herramienta de desarrollo.
@@ -90,10 +90,10 @@ Durante el cold start, `catalog-api` sirve datos sucios, porque el enunciado exi
 | `app_net` | `backend`, `catalog-api`, `recommender`, `auditor`, `translator`, `chatbot`, `sanitizer`, `llm-adapter`, `rabbitmq` | Sí |
 | `data_net` | `mongo`, `catalog-api`, `sanitizer`, `auditor` | Sí |
 | `llm_net` | `llm-adapter`, `ollama` | Sí |
-| `egress_net` | `llm-adapter` | Opcional (`internal: ${LLM_EGRESS_INTERNAL:-false}`): salida a internet solo para llamadas opcionales de `llm-adapter` a Gemini si se configura `SANITIZER_GEMINI_API_KEY`; con `LLM_EGRESS_INTERNAL=true` queda totalmente interna. |
+| `egress_net` | `llm-adapter` | Opcional (`internal: ${LLM_EGRESS_INTERNAL:-false}`): salida a internet solo para llamadas opcionales de `llm-adapter` a Gemini si se configura `GEMINI_API_KEY`; con `LLM_EGRESS_INTERNAL=true` queda totalmente interna. |
 
 - El `frontend` solo está en `frontend_net`, así que no puede resolver `mongo` ni conectarse (requisito obligatorio del enunciado).
-- Por defecto el stack funciona sin `.env` ni claves externas: `ollama` descarga el modelo durante el build y vive únicamente en `llm_net` (interna, sin salida a internet). Solo `llm-adapter` participa de `egress_net` para poder consultar Gemini cuando existe `SANITIZER_GEMINI_API_KEY`, y esa salida puede bloquearse sin editar el compose definiendo `LLM_EGRESS_INTERNAL=true`.
+- Por defecto el stack funciona sin `.env` ni claves externas: `ollama` descarga el modelo durante el build y vive únicamente en `llm_net` (interna, sin salida a internet). Solo `llm-adapter` participa de `egress_net` para poder consultar Gemini cuando existe `GEMINI_API_KEY`, y esa salida puede bloquearse sin editar el compose definiendo `LLM_EGRESS_INTERNAL=true`.
 
 ## Decisiones cerradas en los contratos
 
@@ -122,5 +122,5 @@ Durante el cold start, `catalog-api` sirve datos sucios, porque el enunciado exi
 - El estado vive en el stream `system.state` de RabbitMQ, no en una colección `system_state` de Mongo.
 - `llm-adapter` quedó como servicio aparte; en el chat se recomendaba unirlo al sanitizador.
 - Las APIs son HTTP con JSON, no GraphQL. La idea del esquema "nullable salvo la identidad" se mantiene como "`null` antes que error".
-- El LLM por defecto es local (Ollama en `llm_net` sin necesidad de `.env`); opcionalmente `llm-adapter` admite Gemini con respaldo local vía `egress_net` si se define `SANITIZER_GEMINI_API_KEY`.
+- El LLM por defecto es local (Ollama en `llm_net` sin necesidad de `.env`); opcionalmente `llm-adapter` admite Gemini con respaldo local vía `egress_net` si se define `GEMINI_API_KEY`.
 - Se usan los nombres técnicos de [contratos/03-convenciones.md](contratos/03-convenciones.md) §1 (`ms_backend` → `backend`, `ms_Sanitizador` → `sanitizer`, `IA_sanitizador` → `llm-adapter`, etc.) en vez de los del chat.
