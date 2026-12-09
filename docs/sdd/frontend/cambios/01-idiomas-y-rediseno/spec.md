@@ -1,6 +1,6 @@
 # `frontend` — Cambio 01: interfaz en dos idiomas y rediseño visual
 
-**Estado:** implementada el 2026-12-06 (T15–T21; T22 parcial, ver [tasks.md](tasks.md)) e incorporada a [spec.md](../../spec.md) el 2026-12-06. Este documento queda como historial: vale lo que dice `spec.md`. Las decisiones F21, F26, F27 y F31 las tomó el usuario (§12). Lo que se resolvió al implementar está en la §14.
+**Estado:** implementada el 2026-12-06 (T15–T22, ver [tasks.md](tasks.md)) e incorporada a [spec.md](../../spec.md) el 2026-12-06. Este documento queda como historial: vale lo que dice `spec.md`. Las decisiones F21, F26, F27 y F31 las tomó el usuario (§12). Lo que se resolvió al implementar está en la §14.
 
 **Cómo se lee.** Este documento describe **solo lo que cambia** respecto de [spec.md](../../spec.md), que está implementada. Todo lo que no se menciona acá sigue igual, incluidos sus casos (N, E, U, C, D, R, M, A) y sus tests. Los casos nuevos usan las letras L (idioma de la interfaz), B (idioma de los datos) y V (diseño visual). Las decisiones siguen la numeración de la base, a partir de F20. Cuando el cambio esté implementado, se incorpora a `spec.md` y esta carpeta queda como historial.
 

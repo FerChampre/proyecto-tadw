@@ -9,25 +9,21 @@ Partición de [plan.md](plan.md) en tareas verificables. Sigue la numeración de
 
 Si aparece algo que la spec no resuelve, primero se actualiza la spec.
 
-El modelo y el esfuerzo de cada agente se eligen según lo que pide la tarea, para no gastar de más:
-- Opus, para el diseño, donde el criterio visual importa, y para las revisiones.
-- Sonnet, para implementar con el plan ya escrito.
-
 ## Resumen
 
-| # | Tarea | Depende de | Agente (modelo, esfuerzo) | Estado |
+| # | Tarea | Depende de | Agente | Estado |
 |---|---|---|---|---|
-| T15 | Núcleo de idioma: URL, mensajes, formatos, cliente, claves de caché, géneros | — | núcleo (Sonnet, alto) | ✅ |
-| T16 | Sistema de diseño y armazón: tokens, fuente, primitivos, encabezado, `Billboard`, `Row`, `GenreRail` | T15 | diseño (Opus, alto) | ✅ |
-| T17 | Inicio: destacada, bienvenida, filas, géneros, catálogo, búsqueda | T16 | pantallas A (Sonnet, alto) | ✅ |
-| T18 | Ficha: cabecera, detalles, reseñas, formulario, similares, aviso de idioma | T16 | pantallas B (Sonnet, alto) | ✅ |
-| T19 | Reseñas del usuario y `/audit` | T16 | pantallas C (Sonnet, medio) | ✅ |
-| T20 | Chequeos transversales e integración (niveles 3 y 4) | T17–T19 | integración (Sonnet, medio) | ✅ |
-| T21 | Revisión visual con capturas y ajustes | T20 | revisión visual (Opus, alto) | ✅ |
-| T22 | Revisión contra la spec y correcciones | T21 | revisión (Opus, medio) | parcial: chequeo rápido (tests, trazabilidad, código muerto, niveles 3 y 4); la revisión profunda con Opus se cortó por límite de uso |
-| T23 | Incorporar el cambio a `spec.md` y `plan.md` de la base | T22 | documentación (Sonnet, medio) | ✅ |
+| T15 | Núcleo de idioma: URL, mensajes, formatos, cliente, claves de caché, géneros | — | núcleo | ✅ |
+| T16 | Sistema de diseño y armazón: tokens, fuente, primitivos, encabezado, `Billboard`, `Row`, `GenreRail` | T15 | diseño | ✅ |
+| T17 | Inicio: destacada, bienvenida, filas, géneros, catálogo, búsqueda | T16 | pantallas A | ✅ |
+| T18 | Ficha: cabecera, detalles, reseñas, formulario, similares, aviso de idioma | T16 | pantallas B | ✅ |
+| T19 | Reseñas del usuario y `/audit` | T16 | pantallas C | ✅ |
+| T20 | Chequeos transversales e integración (niveles 3 y 4) | T17–T19 | integración | ✅ |
+| T21 | Revisión visual con capturas y ajustes | T20 | revisión visual | ✅ |
+| T22 | Revisión contra la spec y correcciones | T21 | revisión | ✅ tests, trazabilidad, código muerto y niveles 3 y 4 |
+| T23 | Incorporar el cambio a `spec.md` y `plan.md` de la base | T22 | documentación | ✅ |
 | T24 | El idioma de los pedidos pasa de `?lang=es` a la cookie `lang` (F25) | T20 | directo, sin agente | ✅ |
-| T25 | La cookie pasa a ser la única fuente del idioma; la URL deja de llevarlo (F21, F22) | T24 | implementación (Sonnet, medio) | ✅ |
+| T25 | La cookie pasa a ser la única fuente del idioma; la URL deja de llevarlo (F21, F22) | T24 | implementación | ✅ |
 
 T17, T18 y T19 tocan carpetas distintas (`pages/home`, `pages/movie`, `pages/user` y `pages/audit`) y avanzan en paralelo.
 

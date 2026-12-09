@@ -48,7 +48,7 @@ export function itemsOf(item: Check): Check {
 
 export const statusShape = object({
   state: oneOf(...SYSTEM_STATES),
-  features: object({ vote: boolean, recommendations: boolean }),
+  features: object({ vote: boolean, recommendations: boolean, chat: boolean }),
 });
 
 export const userShape = object({ user_id: userId, user_name: nonEmptyString });
