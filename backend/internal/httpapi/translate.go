@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -20,6 +21,9 @@ const (
 	defaultLangCode  = "en"
 	spanishLangCode  = "es"
 )
+
+// errNothingTranslated means translator answered 200 but no item came back with a usable translation.
+var errNothingTranslated = errors.New("translator returned no usable translation")
 
 func resolveRequestLanguage(request *http.Request) string {
 	cookie, err := request.Cookie(langCookieName)
@@ -236,7 +240,7 @@ func (apiServer *server) serveTranslatedMovieDetail(writer http.ResponseWriter, 
 		return
 	}
 
-	translated, err := apiServer.translateAllStrictly(request, lang, items)
+	translated, err := apiServer.translateBestEffort(request, lang, items)
 	if err != nil {
 		apiServer.fallbackEnglish(writer, raw, "movie detail translation degraded to english", lang, err)
 		return
@@ -245,7 +249,7 @@ func (apiServer *server) serveTranslatedMovieDetail(writer http.ResponseWriter, 
 	for field, val := range translated {
 		doc[field] = val
 	}
-	writer.Header().Set("Content-Language", lang)
+	apiServer.setTranslatedContentLanguage(writer, lang, len(translated), len(items), "movie detail")
 	writeJSON(writer, http.StatusOK, doc)
 }
 
@@ -296,37 +300,62 @@ func (apiServer *server) serveTranslatedReviewPageMap(writer http.ResponseWriter
 		return
 	}
 
-	translated, err := apiServer.translateAllStrictly(request, lang, translateItems)
+	translated, err := apiServer.translateBestEffort(request, lang, translateItems)
 	if err != nil {
 		apiServer.fallbackEnglish(writer, fallbackRaw, "reviews translation degraded to english", lang, err)
 		return
 	}
 
 	for _, slot := range slots {
-		slot.obj["comment"] = translated[slot.id]
+		if text, ok := translated[slot.id]; ok {
+			slot.obj["comment"] = text
+		}
 	}
-	writer.Header().Set("Content-Language", lang)
+	apiServer.setTranslatedContentLanguage(writer, lang, len(translated), len(translateItems), "reviews")
 	writeJSON(writer, http.StatusOK, page)
 }
 
-func (apiServer *server) translateAllStrictly(request *http.Request, lang string, items []clients.TranslateItem) (map[string]string, error) {
+// translateBestEffort returns the usable translations keyed by item ID (05 §1.1). A failed call to
+// translator (transport, timeout, non-200 status or item-count mismatch) is an error. Otherwise each item
+// that came back with an error or a blank text is left out, so the caller keeps its original English text.
+// If no item is usable, it returns errNothingTranslated and the caller degrades to English.
+func (apiServer *server) translateBestEffort(request *http.Request, lang string, items []clients.TranslateItem) (map[string]string, error) {
 	results, err := apiServer.translatorClient.Translate(request.Context(), lang, items)
 	if err != nil {
 		return nil, err
 	}
+	requested := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		requested[it.ID] = struct{}{}
+	}
 	byID := make(map[string]string, len(items))
 	for _, res := range results {
+		if _, ok := requested[res.ID]; !ok {
+			continue
+		}
 		if res.Error != nil || res.Text == nil || strings.TrimSpace(*res.Text) == "" {
-			return nil, clients.ErrDependencyUnavailable
+			continue
 		}
 		byID[res.ID] = *res.Text
 	}
-	for _, it := range items {
-		if _, ok := byID[it.ID]; !ok {
-			return nil, clients.ErrDependencyUnavailable
-		}
+	if len(byID) == 0 {
+		return nil, errNothingTranslated
 	}
 	return byID, nil
+}
+
+// setTranslatedContentLanguage sets Content-Language for a response where translated of total texts are
+// in lang and the rest kept the original English: "es" when all were translated, "es, en" otherwise.
+func (apiServer *server) setTranslatedContentLanguage(writer http.ResponseWriter, lang string, translated, total int, what string) {
+	if translated >= total {
+		writer.Header().Set("Content-Language", lang)
+		return
+	}
+	if apiServer.logger != nil {
+		apiServer.logger.Warn(what+" partially translated, untranslated texts kept in english",
+			"target_lang", lang, "translated", translated, "untranslated", total-translated)
+	}
+	writer.Header().Set("Content-Language", lang+", "+defaultLangCode)
 }
 
 func (apiServer *server) fallbackEnglish(writer http.ResponseWriter, raw json.RawMessage, msg, targetLang string, err error) {
